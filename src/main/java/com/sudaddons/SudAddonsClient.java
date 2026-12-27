@@ -3,6 +3,7 @@ package com.sudaddons;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.sudaddons.config.SudConfig;
 import com.sudaddons.hud.HudEditScreen;
+import com.sudaddons.hud.SudConfigScreen;
 import com.sudaddons.hud.SudHudRenderer;
 import com.sudaddons.rend.RendTracker;
 import net.fabricmc.api.ClientModInitializer;
@@ -16,6 +17,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
 public class SudAddonsClient implements ClientModInitializer {
+    private static boolean openConfigScreenNextTick = false;
     private static boolean openHudEditorNextTick = false;
 
     @Override
@@ -35,7 +37,10 @@ public class SudAddonsClient implements ClientModInitializer {
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (openHudEditorNextTick) {
+            if (openConfigScreenNextTick) {
+                openConfigScreenNextTick = false;
+                client.gui.setScreen(new SudConfigScreen());
+            } else if (openHudEditorNextTick) {
                 openHudEditorNextTick = false;
                 client.gui.setScreen(new HudEditScreen());
             }
@@ -45,8 +50,7 @@ public class SudAddonsClient implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, buildContext) -> {
             dispatcher.register(ClientCommands.literal("sud")
                     .executes(ctx -> {
-                        ctx.getSource().sendFeedback(Component.literal(
-                                "§6SudAddons§7: /sud dev | /sud start | /sud reset | /sud hud | /sud pos <x> <y> | /sud debug"));
+                        openConfigScreenNextTick = true;
                         return 1;
                     })
                     .then(ClientCommands.literal("dev").executes(ctx -> {
@@ -55,15 +59,22 @@ public class SudAddonsClient implements ClientModInitializer {
                         if (SudConfig.devDummyMode) {
                             RendTracker.startSession("Dev Dummy Mode");
                             ctx.getSource().sendFeedback(Component.literal(
-                                    "§6SudAddons§7: Dev Dummy Mode §aON §7(tracking nearest Training Dummy)."));
+                                    SudConfig.rendHelperEnabled
+                                            ? "§6SudAddons§7: Dev Dummy Mode §aON §7(tracking nearest Training Dummy)."
+                                            : "§6SudAddons§7: Dev Dummy Mode §aON §7(Rend Helper is disabled)."));
                         } else {
-                            RendTracker.stopSession();
+                            RendTracker.stopSessionWithSummary();
                             ctx.getSource().sendFeedback(Component.literal(
                                     "§6SudAddons§7: Dev Dummy Mode §cOFF §7(Kuudra Phase 4 mode)."));
                         }
                         return 1;
                     }))
                     .then(ClientCommands.literal("start").executes(ctx -> {
+                        if (!SudConfig.rendHelperEnabled) {
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "§6SudAddons§7: Rend Helper is disabled. Enable it from /sud."));
+                            return 0;
+                        }
                         RendTracker.startSession("Manual");
                         ctx.getSource().sendFeedback(Component.literal("§6SudAddons§7: Tracker started / reset."));
                         return 1;

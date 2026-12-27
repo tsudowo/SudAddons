@@ -9,7 +9,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
-import net.minecraft.world.entity.monster.MagmaCube;
+import net.minecraft.world.entity.monster.cubemob.MagmaCube;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -72,6 +72,7 @@ public final class RendTracker {
     private RendTracker() {}
 
     public static void startSession(String reason) {
+        if (!SudConfig.rendHelperEnabled) return;
         trackingActive = true;
         sessionStartMs = System.currentTimeMillis();
         lastIceSprayMs = 0L;
@@ -92,6 +93,44 @@ public final class RendTracker {
         seenEntityIds.clear();
         lastTargetHp = -1f;
         lastTargetId = -1;
+        backboneRows.clear();
+        pullRows.clear();
+        iceSprayLine = "Waiting...";
+        targetLabel = "None";
+    }
+
+    public static void stopSessionWithSummary() {
+        if (trackingActive) {
+            printSessionSummary();
+        }
+        stopSession();
+    }
+
+    private static void printSessionSummary() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return;
+
+        mc.player.sendSystemMessage(Component.literal("§6[SudAddons] Rend summary"));
+        String iceSpray = iceSprayLine.equals("Waiting...") ? "None" : iceSprayLine;
+        mc.player.sendSystemMessage(Component.literal("§bIce Spray: §f" + iceSpray));
+
+        mc.player.sendSystemMessage(Component.literal("§eBackbone:"));
+        if (backboneRows.isEmpty()) {
+            mc.player.sendSystemMessage(Component.literal("§7  None"));
+        } else {
+            for (String row : backboneRows) {
+                mc.player.sendSystemMessage(Component.literal("§7  - §f" + row));
+            }
+        }
+
+        mc.player.sendSystemMessage(Component.literal("§cPulls:"));
+        if (pullRows.isEmpty()) {
+            mc.player.sendSystemMessage(Component.literal("§7  None"));
+        } else {
+            for (String row : pullRows) {
+                mc.player.sendSystemMessage(Component.literal("§7  - §f" + row));
+            }
+        }
     }
 
     public static String getElapsedFormatted() {
@@ -101,6 +140,7 @@ public final class RendTracker {
     }
 
     public static void onChatMessage(Component message) {
+        if (!SudConfig.rendHelperEnabled) return;
         String plain = stripFormatting(message.getString());
         if (plain.isEmpty()) return;
 
@@ -110,12 +150,13 @@ public final class RendTracker {
                     || plain.contains("Kuudra has been stunned")) {
                 startSession("Chat trigger");
             } else if (plain.contains("KUUDRA DOWN") || plain.contains("DEFEAT")) {
-                stopSession();
+                stopSessionWithSummary();
             }
         }
     }
 
     public static void onSoundPacket(ClientboundSoundPacket packet) {
+        if (!SudConfig.rendHelperEnabled) return;
         if (!trackingActive) return;
         Minecraft mc = Minecraft.getInstance();
         if (!mc.isSameThread() || mc.level == null || mc.player == null) return;
@@ -133,6 +174,10 @@ public final class RendTracker {
     }
 
     public static void tick(Minecraft mc) {
+        if (!SudConfig.rendHelperEnabled) {
+            if (trackingActive) stopSession();
+            return;
+        }
         if (mc.level == null || mc.player == null) {
             if (trackingActive) stopSession();
             return;

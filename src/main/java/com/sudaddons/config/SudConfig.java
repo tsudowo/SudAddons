@@ -14,6 +14,8 @@ public final class SudConfig {
 
     public static int hudX = 12;
     public static int hudY = 48;
+    public static double hudScale = 1.0;
+    public static boolean rendHelperEnabled = true;
     public static boolean hudEnabled = true;
     public static boolean devDummyMode = false;
     public static boolean debugChat = false;
@@ -30,6 +32,8 @@ public final class SudConfig {
             props.load(in);
             hudX = parseInt(props.getProperty("hudX"), 12);
             hudY = parseInt(props.getProperty("hudY"), 48);
+            hudScale = parseScale(props.getProperty("hudScale"), 1.0);
+            rendHelperEnabled = Boolean.parseBoolean(props.getProperty("rendHelperEnabled", "true"));
             hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
             devDummyMode = Boolean.parseBoolean(props.getProperty("devDummyMode", "false"));
             debugChat = Boolean.parseBoolean(props.getProperty("debugChat", "false"));
@@ -41,6 +45,8 @@ public final class SudConfig {
         Properties props = new Properties();
         props.setProperty("hudX", String.valueOf(hudX));
         props.setProperty("hudY", String.valueOf(hudY));
+        props.setProperty("hudScale", String.valueOf(hudScale));
+        props.setProperty("rendHelperEnabled", String.valueOf(rendHelperEnabled));
         props.setProperty("hudEnabled", String.valueOf(hudEnabled));
         props.setProperty("devDummyMode", String.valueOf(devDummyMode));
         props.setProperty("debugChat", String.valueOf(debugChat));
@@ -60,5 +66,19 @@ public final class SudConfig {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    private static double parseScale(String val, double fallback) {
+        if (val == null) return fallback;
+        try {
+            return clampHudScale(Double.parseDouble(val.trim()));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    public static double clampHudScale(double scale) {
+        if (!Double.isFinite(scale)) return 1.0;
+        return Math.max(0.5, Math.min(2.0, scale));
     }
 }

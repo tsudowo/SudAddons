@@ -23,16 +23,19 @@ public class HudEditScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
-        SudHudRenderer.renderOverlay(graphics, true);
+        boolean selected = dragging || isOverHud(mouseX, mouseY);
+        SudHudRenderer.renderOverlay(graphics, true, selected);
 
-        String hint = "Drag the SudAddons box to reposition. Press ESC to save.";
-        int textW = this.font.width(hint);
-        graphics.text(this.font, hint, (this.width - textW) / 2, 16, 0xFFFFFFFF, true);
+        String hint = dragging
+                ? "X: " + SudConfig.hudX + "  Y: " + SudConfig.hudY + "  Scale: "
+                        + Math.round(SudHudRenderer.getRenderedScale() * 100) + "%"
+                : "Drag to move | Scroll over HUD to resize | ESC to exit";
+        graphics.centeredText(this.font, hint, this.width / 2, 16, 0xFFE2E8F0);
     }
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (event.button() == 0) {
+        if (event.button() == 1) {
             double mx = event.x();
             double my = event.y();
             int bx = SudConfig.hudX;
@@ -51,11 +54,10 @@ public class HudEditScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (dragging) {
-            int maxX = Math.max(0, this.width - SudHudRenderer.lastBoxWidth);
-            int maxY = Math.max(0, this.height - SudHudRenderer.lastBoxHeight);
-            SudConfig.hudX = (int) Math.max(0, Math.min(maxX, Math.round(event.x() - dragOffsetX)));
-            SudConfig.hudY = (int) Math.max(0, Math.min(maxY, Math.round(event.y() - dragOffsetY)));
+        if (dragging && event.button() == 1) {
+            SudConfig.hudX = (int) Math.round(event.x() - dragOffsetX);
+            SudConfig.hudY = (int) Math.round(event.y() - dragOffsetY);
+            SudHudRenderer.clampPosition(this.width, this.height);
             return true;
         }
         return super.mouseDragged(event, dx, dy);
@@ -63,12 +65,33 @@ public class HudEditScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
-        if (dragging) {
+        if (dragging && event.button() == 1) {
             dragging = false;
             SudConfig.save();
             return true;
         }
         return super.mouseReleased(event);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
+        if (verticalAmount != 0.0 && isOverHud(mouseX, mouseY)) {
+            double direction = Math.signum(verticalAmount);
+            double scale = Math.round((SudHudRenderer.getRenderedScale() + direction * 0.1) * 10.0) / 10.0;
+            SudConfig.hudScale = SudConfig.clampHudScale(scale);
+            SudHudRenderer.updateScaledBounds(this.width, this.height);
+            SudHudRenderer.clampPosition(this.width, this.height);
+            SudConfig.save();
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
+    }
+
+    private boolean isOverHud(double mouseX, double mouseY) {
+        return mouseX >= SudConfig.hudX
+                && mouseX <= SudConfig.hudX + SudHudRenderer.lastBoxWidth
+                && mouseY >= SudConfig.hudY
+                && mouseY <= SudConfig.hudY + SudHudRenderer.lastBoxHeight;
     }
 
     @Override
