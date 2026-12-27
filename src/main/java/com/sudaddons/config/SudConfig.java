@@ -1,0 +1,64 @@
+package com.sudaddons.config;
+
+import net.fabricmc.loader.api.FabricLoader;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+
+public final class SudConfig {
+    private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("sudaddons.properties");
+
+    public static int hudX = 12;
+    public static int hudY = 48;
+    public static boolean hudEnabled = true;
+    public static boolean devDummyMode = false;
+    public static boolean debugChat = false;
+
+    private SudConfig() {}
+
+    public static void load() {
+        if (!Files.exists(CONFIG_PATH)) {
+            save();
+            return;
+        }
+        Properties props = new Properties();
+        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
+            props.load(in);
+            hudX = parseInt(props.getProperty("hudX"), 12);
+            hudY = parseInt(props.getProperty("hudY"), 48);
+            hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
+            devDummyMode = Boolean.parseBoolean(props.getProperty("devDummyMode", "false"));
+            debugChat = Boolean.parseBoolean(props.getProperty("debugChat", "false"));
+        } catch (IOException ignored) {
+        }
+    }
+
+    public static void save() {
+        Properties props = new Properties();
+        props.setProperty("hudX", String.valueOf(hudX));
+        props.setProperty("hudY", String.valueOf(hudY));
+        props.setProperty("hudEnabled", String.valueOf(hudEnabled));
+        props.setProperty("devDummyMode", String.valueOf(devDummyMode));
+        props.setProperty("debugChat", String.valueOf(debugChat));
+        try {
+            Files.createDirectories(CONFIG_PATH.getParent());
+            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
+                props.store(out, "SudAddons Config");
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static int parseInt(String val, int fallback) {
+        if (val == null) return fallback;
+        try {
+            return Integer.parseInt(val.trim());
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+}

@@ -1,0 +1,100 @@
+package com.sudaddons;
+
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.sudaddons.config.SudConfig;
+import com.sudaddons.hud.HudEditScreen;
+import com.sudaddons.hud.SudHudRenderer;
+import com.sudaddons.rend.RendTracker;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+
+public class SudAddonsClient implements ClientModInitializer {
+    private static boolean openHudEditorNextTick = false;
+
+    @Override
+    public void onInitializeClient() {
+        SudConfig.load();
+
+        HudElementRegistry.attachElementAfter(
+                VanillaHudElements.HOTBAR,
+                Identifier.fromNamespaceAndPath("sudaddons", "rend_hud"),
+                SudHudRenderer::renderHud
+        );
+
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+            if (!overlay) {
+                RendTracker.onChatMessage(message);
+            }
+        });
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (openHudEditorNextTick) {
+                openHudEditorNextTick = false;
+                client.gui.setScreen(new HudEditScreen());
+            }
+            RendTracker.tick(client);
+        });
+
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, buildContext) -> {
+            dispatcher.register(ClientCommands.literal("sud")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Component.literal(
+                                "§6SudAddons§7: /sud dev | /sud start | /sud reset | /sud hud | /sud pos <x> <y> | /sud debug"));
+                        return 1;
+                    })
+                    .then(ClientCommands.literal("dev").executes(ctx -> {
+                        SudConfig.devDummyMode = !SudConfig.devDummyMode;
+                        SudConfig.save();
+                        if (SudConfig.devDummyMode) {
+                            RendTracker.startSession("Dev Dummy Mode");
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "§6SudAddons§7: Dev Dummy Mode §aON §7(tracking nearest Training Dummy)."));
+                        } else {
+                            RendTracker.stopSession();
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "§6SudAddons§7: Dev Dummy Mode §cOFF §7(Kuudra Phase 4 mode)."));
+                        }
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("start").executes(ctx -> {
+                        RendTracker.startSession("Manual");
+                        ctx.getSource().sendFeedback(Component.literal("§6SudAddons§7: Tracker started / reset."));
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("reset").executes(ctx -> {
+                        RendTracker.stopSession();
+                        ctx.getSource().sendFeedback(Component.literal("§6SudAddons§7: Tracker stopped and cleared."));
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("hud").executes(ctx -> {
+                        openHudEditorNextTick = true;
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("pos")
+                            .then(ClientCommands.argument("x", IntegerArgumentType.integer(0))
+                                    .then(ClientCommands.argument("y", IntegerArgumentType.integer(0))
+                                            .executes(ctx -> {
+                                                SudConfig.hudX = IntegerArgumentType.getInteger(ctx, "x");
+                                                SudConfig.hudY = IntegerArgumentType.getInteger(ctx, "y");
+                                                SudConfig.save();
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "§6SudAddons§7: HUD moved to (" + SudConfig.hudX + ", " + SudConfig.hudY + ")."));
+                                                return 1;
+                                            }))))
+                    .then(ClientCommands.literal("debug").executes(ctx -> {
+                        SudConfig.debugChat = !SudConfig.debugChat;
+                        SudConfig.save();
+                        ctx.getSource().sendFeedback(Component.literal(
+                                "§6SudAddons§7: Debug chat " + (SudConfig.debugChat ? "§aON" : "§cOFF") + "§7."));
+                        return 1;
+                    })));
+        });
+    }
+}

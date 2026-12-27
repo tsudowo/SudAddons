@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "sudaddons",
+  "version": "${version}",
+  "name": "SudAddons",
+  "description": "Kuudra Rend tracker for Backbone damage, Pull damage, and Ice Spray timing with private island Training Dummy dev mode.",
+  "authors": [
+    "Sud"
+  ],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.sudaddons.SudAddonsClient"
+    ]
+  },
+  "mixins": [
+    "sudaddons.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
