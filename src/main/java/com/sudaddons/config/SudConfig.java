@@ -15,6 +15,10 @@ public final class SudConfig {
     public static int hudX = 12;
     public static int hudY = 48;
     public static double hudScale = 1.0;
+    public static boolean autoUpdateFromReleases = false;
+    public static String githubToken = "";
+    public static String githubRepoOwner = "tsudowo";
+    public static String githubRepoName = "SudAddons";
     public static boolean rendHelperEnabled = true;
     public static boolean hudEnabled = true;
     public static boolean devDummyMode = false;
@@ -33,6 +37,11 @@ public final class SudConfig {
             hudX = parseInt(props.getProperty("hudX"), 12);
             hudY = parseInt(props.getProperty("hudY"), 48);
             hudScale = parseScale(props.getProperty("hudScale"), 1.0);
+            autoUpdateFromReleases = Boolean.parseBoolean(
+                    props.getProperty("autoUpdateFromReleases", "false"));
+            githubToken = props.getProperty("githubToken", "").trim();
+            githubRepoOwner = props.getProperty("githubRepoOwner", "tsudowo").trim();
+            githubRepoName = props.getProperty("githubRepoName", "SudAddons").trim();
             rendHelperEnabled = Boolean.parseBoolean(props.getProperty("rendHelperEnabled", "true"));
             hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
             devDummyMode = Boolean.parseBoolean(props.getProperty("devDummyMode", "false"));
@@ -46,6 +55,10 @@ public final class SudConfig {
         props.setProperty("hudX", String.valueOf(hudX));
         props.setProperty("hudY", String.valueOf(hudY));
         props.setProperty("hudScale", String.valueOf(hudScale));
+        props.setProperty("autoUpdateFromReleases", String.valueOf(autoUpdateFromReleases));
+        props.setProperty("githubToken", githubToken == null ? "" : githubToken);
+        props.setProperty("githubRepoOwner", githubRepoOwner == null ? "tsudowo" : githubRepoOwner);
+        props.setProperty("githubRepoName", githubRepoName == null ? "SudAddons" : githubRepoName);
         props.setProperty("rendHelperEnabled", String.valueOf(rendHelperEnabled));
         props.setProperty("hudEnabled", String.valueOf(hudEnabled));
         props.setProperty("devDummyMode", String.valueOf(devDummyMode));

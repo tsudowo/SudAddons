@@ -6,6 +6,7 @@ import com.sudaddons.hud.HudEditScreen;
 import com.sudaddons.hud.SudConfigScreen;
 import com.sudaddons.hud.SudHudRenderer;
 import com.sudaddons.rend.RendTracker;
+import com.sudaddons.updater.ReleaseUpdateChecker;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
@@ -23,6 +24,7 @@ public class SudAddonsClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         SudConfig.load();
+        ReleaseUpdateChecker.checkForUpdates();
 
         HudElementRegistry.attachElementAfter(
                 VanillaHudElements.HOTBAR,
@@ -45,6 +47,7 @@ public class SudAddonsClient implements ClientModInitializer {
                 client.gui.setScreen(new HudEditScreen());
             }
             RendTracker.tick(client);
+            ReleaseUpdateChecker.showPendingNotice(client);
         });
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, buildContext) -> {
