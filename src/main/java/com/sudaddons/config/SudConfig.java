@@ -23,6 +23,8 @@ public final class SudConfig {
     public static boolean hudEnabled = true;
     public static boolean devDummyMode = false;
     public static boolean debugChat = false;
+    public static double minimumPullDamage = 1_000_000.0;
+    public static int pullGroupingWindowMs = 350;
 
     private SudConfig() {}
 
@@ -46,6 +48,9 @@ public final class SudConfig {
             hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
             devDummyMode = Boolean.parseBoolean(props.getProperty("devDummyMode", "false"));
             debugChat = Boolean.parseBoolean(props.getProperty("debugChat", "false"));
+            minimumPullDamage = parsePositiveDouble(props.getProperty("minimumPullDamage"), 1_000_000.0);
+            pullGroupingWindowMs = Math.max(100, Math.min(1000,
+                    parseInt(props.getProperty("pullGroupingWindowMs"), 350)));
         } catch (IOException ignored) {
         }
     }
@@ -63,6 +68,8 @@ public final class SudConfig {
         props.setProperty("hudEnabled", String.valueOf(hudEnabled));
         props.setProperty("devDummyMode", String.valueOf(devDummyMode));
         props.setProperty("debugChat", String.valueOf(debugChat));
+        props.setProperty("minimumPullDamage", String.valueOf(minimumPullDamage));
+        props.setProperty("pullGroupingWindowMs", String.valueOf(pullGroupingWindowMs));
         try {
             Files.createDirectories(CONFIG_PATH.getParent());
             try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
@@ -85,6 +92,16 @@ public final class SudConfig {
         if (val == null) return fallback;
         try {
             return clampHudScale(Double.parseDouble(val.trim()));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static double parsePositiveDouble(String val, double fallback) {
+        if (val == null) return fallback;
+        try {
+            double parsed = Double.parseDouble(val.trim());
+            return Double.isFinite(parsed) && parsed > 0.0 ? parsed : fallback;
         } catch (NumberFormatException e) {
             return fallback;
         }
