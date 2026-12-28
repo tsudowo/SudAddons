@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarFile;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 public final class ReleaseUpdateChecker {
     private static final Logger LOGGER = LoggerFactory.getLogger(ReleaseUpdateChecker.class);
@@ -210,12 +211,28 @@ public final class ReleaseUpdateChecker {
 
         JsonObject release = JsonParser.parseString(response.body()).getAsJsonObject();
         String tag = requiredString(release, "tag_name");
-        ParsedVersion latest = parseVersion(tag);
+        ParsedVersion remoteVersion = parseVersion(tag);
         ParsedVersion current = parseVersion(currentVersion);
-        if (latest == null || current == null) {
-            throw new IOException("Could not compare the release tag with the installed mod version.");
+        if (remoteVersion == null || current == null) {
+            LOGGER.debug("SudAddons release version comparison: currentVersion={}, remoteVersion={}, comparison=unparseable",
+                    currentVersion, tag);
+            LOGGER.warn("Could not compare current version {} with remote release {}; skipping update safely.",
+                    currentVersion, tag);
+            if (manual) {
+                queueNotice("§c[SudAddons] Could not compare the installed and release versions; skipped the update.");
+            }
+            return;
         }
-        if (latest.compareTo(current) <= 0) {
+        int comparison = remoteVersion.compareTo(current);
+        LOGGER.debug(
+                "SudAddons release version comparison: currentVersion={} ({}), remoteVersion={} ({}), comparison={}",
+                currentVersion,
+                current.normalized(),
+                tag,
+                remoteVersion.normalized(),
+                comparison
+        );
+        if (comparison <= 0) {
             if (manual) {
                 queueNotice("§a[SudAddons] You are already running the latest release (v"
                         + currentVersion + ").");
@@ -230,6 +247,14 @@ public final class ReleaseUpdateChecker {
         }
         if (asset.size() <= 0 || asset.size() > MAX_ASSET_BYTES) {
             throw new IOException("Release asset size is missing or exceeds the 100 MB safety limit.");
+        }
+        if (isAlreadyInstalledInMods(asset)) {
+            LOGGER.info("Skipping download of {} because a matching-sized JAR is already installed in mods.",
+                    asset.name());
+            if (manual) {
+                queueNotice("§a[SudAddons] Release " + tag + " is already present in mods; skipped duplicate download.");
+            }
+            return;
         }
 
         Path updatesDirectory = FabricLoader.getInstance().getConfigDir()
@@ -250,7 +275,27 @@ public final class ReleaseUpdateChecker {
             if (downloadedSize == 0 || downloadedSize != asset.size()) {
                 throw new IOException("Downloaded release asset size did not match GitHub metadata.");
             }
-            verifyModJar(temporaryFile);
+            String downloadedVersion = readModJarVersion(temporaryFile);
+            ParsedVersion packagedVersion = parseVersion(downloadedVersion);
+            int packagedComparison = packagedVersion == null
+                    ? 0
+                    : packagedVersion.compareTo(current);
+            LOGGER.debug(
+                    "Downloaded JAR version comparison: currentVersion={} ({}), remoteVersion={} ({}), "
+                            + "downloadedVersion={} ({}), comparison={}",
+                    currentVersion,
+                    current.normalized(),
+                    tag,
+                    remoteVersion.normalized(),
+                    downloadedVersion,
+                    packagedVersion == null ? "unparseable" : packagedVersion.normalized(),
+                    packagedComparison
+            );
+            if (packagedVersion == null
+                    || packagedComparison <= 0
+                    || packagedVersion.compareTo(remoteVersion) != 0) {
+                throw new IOException("Downloaded JAR version was not a parseable, matching newer release.");
+            }
             moveIntoPlace(temporaryFile, destination);
             STAGED_JAR.set(destination.toAbsolutePath().normalize());
         } finally {
@@ -259,6 +304,37 @@ public final class ReleaseUpdateChecker {
 
         queueNotice("§6[SudAddons] Downloaded " + asset.name()
                 + " to config/sudaddons/updates/. It will be applied automatically when the game closes.");
+    }
+
+    private static boolean isAlreadyInstalledInMods(Asset asset) throws IOException {
+        Path modsDirectory = FabricLoader.getInstance().getGameDir()
+                .resolve("mods")
+                .toAbsolutePath()
+                .normalize();
+        Path installedJar = modsDirectory.resolve(asset.name()).normalize();
+        if (!installedJar.getParent().equals(modsDirectory)
+                || !Files.isRegularFile(installedJar)) {
+            return false;
+        }
+
+        long installedSize = Files.size(installedJar);
+        if (installedSize <= 0L || installedSize != asset.size()) {
+            return false;
+        }
+        if (hasPendingSwapMarker(modsDirectory)) {
+            LOGGER.debug("Not skipping {} because a SudAddons pending swap marker exists in mods.", asset.name());
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean hasPendingSwapMarker(Path modsDirectory) throws IOException {
+        if (!Files.isDirectory(modsDirectory)) return false;
+        try (Stream<Path> entries = Files.list(modsDirectory)) {
+            return entries.map(path -> path.getFileName().toString().toLowerCase(Locale.ROOT))
+                    .anyMatch(name -> name.startsWith("sudaddons-")
+                            && name.endsWith(".jar.sudaddons-pending"));
+        }
     }
 
     private static void downloadAsset(
@@ -331,10 +407,6 @@ public final class ReleaseUpdateChecker {
 
         if (candidates.isEmpty()) return null;
         return candidates.getFirst();
-    }
-
-    private static void verifyModJar(Path file) throws IOException {
-        readModJarVersion(file);
     }
 
     private static String readModJarVersion(Path file) throws IOException {
@@ -472,16 +544,22 @@ public final class ReleaseUpdateChecker {
     }
 
     private static ParsedVersion parseVersion(String value) {
-        Matcher matcher = VERSION.matcher(value);
+        if (value == null) return null;
+        Matcher matcher = VERSION.matcher(value.trim());
         if (!matcher.matches()) return null;
 
         List<java.math.BigInteger> core = new ArrayList<>();
         for (String part : matcher.group(1).split("\\.")) {
             core.add(new java.math.BigInteger(part));
         }
-        List<String> prerelease = matcher.group(2) == null
-                ? List.of()
-                : List.of(matcher.group(2).split("\\."));
+        List<String> prerelease = new ArrayList<>();
+        if (matcher.group(2) != null) {
+            for (String identifier : matcher.group(2).split("\\.")) {
+                prerelease.add(identifier.matches("\\d+")
+                        ? new java.math.BigInteger(identifier).toString()
+                        : identifier);
+            }
+        }
         return new ParsedVersion(core, prerelease);
     }
 
@@ -526,6 +604,18 @@ public final class ReleaseUpdateChecker {
 
     private record ParsedVersion(List<java.math.BigInteger> core, List<String> prerelease)
             implements Comparable<ParsedVersion> {
+        String normalized() {
+            StringBuilder version = new StringBuilder();
+            for (java.math.BigInteger part : core) {
+                if (!version.isEmpty()) version.append('.');
+                version.append(part);
+            }
+            if (!prerelease.isEmpty()) {
+                version.append('-').append(String.join(".", prerelease));
+            }
+            return version.toString();
+        }
+
         @Override
         public int compareTo(ParsedVersion other) {
             int coreCount = Math.max(core.size(), other.core.size());
