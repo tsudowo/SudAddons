@@ -90,7 +90,8 @@ public final class RendTracker {
                 double damage,
                 long timeMs,
                 long boneThrowEpochMs,
-                long dtFromPrevHitMs
+                long dtFromPrevHitMs,
+                DamageStyle damageStyle
         ) {
             this.entityId = entityId;
             this.targetId = targetId;
@@ -102,7 +103,6 @@ public final class RendTracker {
             this.timeMs = timeMs;
             this.boneThrowEpochMs = boneThrowEpochMs;
             this.dtFromPrevHitMs = dtFromPrevHitMs;
-            DamageStyle damageStyle = classifyDamageStyle(rawText);
             this.style = damageStyle.style();
             this.rawStyle = damageStyle.rawStyle();
             this.critStyled = damageStyle.critStyled();
@@ -168,6 +168,7 @@ public final class RendTracker {
 
     private record BoneHitClassification(String classification, String reason) {}
     private record DamageStyle(String style, String rawStyle, boolean critStyled) {}
+    private record BackboneResolutionRequest(int targetId, long timeMs, String trigger) {}
     private record ThrowAnchoredBackboneMatch(
             List<DamageHologramCandidate> boneHits,
             double ratio
@@ -203,7 +204,7 @@ public final class RendTracker {
     private static final long BONE_PAIR_MIN_GAP_MS = 500L;
     private static final double BONE_PAIR_MIN_RATIO = 1.85;
     private static final double BONE_PAIR_MAX_RATIO = 2.15;
-    private static final long BONE_THROW_ANCHOR_DEBOUNCE_MS = 500L;
+    private static final long BONE_SEQUENCE_ANCHOR_LOCK_MS = 2000L;
     private static final long THROW_ANCHORED_BACKBONE_MIN_MS = 1000L;
     private static final long THROW_ANCHORED_BACKBONE_MAX_MS = 2000L;
     private static final long TICK_JITTER_PADDING_MS = 100L;
@@ -257,6 +258,8 @@ public final class RendTracker {
     private static final Map<String, Long> recentIceSprayHolders = new HashMap<>();
     private static final Map<String, Long> recentPullHolders = new HashMap<>();
     private static final List<IceSprayCandidate> pendingIceSprays = new ArrayList<>();
+    private static final List<BackboneResolutionRequest> deferredBackboneResolutions = new ArrayList<>();
+    private static boolean deferBackboneResolution;
     private static DamageHologramCandidate currentDamageTrace;
     private static final List<PendingPull> completedPullGroups = new ArrayList<>();
 
@@ -394,6 +397,8 @@ public final class RendTracker {
         consumedHologramTimes.clear();
         debuggedCandidateIds.clear();
         pendingIceSprays.clear();
+        deferredBackboneResolutions.clear();
+        deferBackboneResolution = false;
         pendingPull = null;
         completedPullGroups.clear();
         recentIceSprayHolders.clear();
@@ -411,6 +416,8 @@ public final class RendTracker {
         seenEntityIds.clear();
         debuggedCandidateIds.clear();
         pendingIceSprays.clear();
+        deferredBackboneResolutions.clear();
+        deferBackboneResolution = false;
         pendingPull = null;
         recentIceSprayHolders.clear();
         recentPullHolders.clear();
@@ -625,6 +632,8 @@ public final class RendTracker {
 
         long now = System.currentTimeMillis();
         ClientLevel level = mc.level;
+        deferredBackboneResolutions.clear();
+        deferBackboneResolution = true;
 
         boolean boneThrowCue = updateHeldItemMemory(level, now);
 
@@ -641,12 +650,12 @@ public final class RendTracker {
         }
 
         pruneCombatState(now);
-        if (target != null
+        boolean arrowCountDecreased = target != null
                 && target.getId() == lastTargetId
-                && target.getArrowCount() < lastTargetArrowCount) {
-            markRendCue(level, target, now, "target arrow count decreased by "
-                    + (lastTargetArrowCount - target.getArrowCount()));
-        }
+                && target.getArrowCount() < lastTargetArrowCount;
+        int arrowCountDecrease = arrowCountDecreased
+                ? lastTargetArrowCount - target.getArrowCount()
+                : 0;
 
         List<ArmorStand> armorStands = new ArrayList<>();
         List<Entity> iceBlockVisuals = new ArrayList<>();
@@ -658,6 +667,7 @@ public final class RendTracker {
             }
         }
 
+        boolean boneSpawnCue = false;
         for (ArmorStand stand : armorStands) {
             if (seenBoneEntityIds.contains(stand.getId()) || !isBonemerangStand(stand)) continue;
             Player thrower = findNearestPlayer(level, stand.getX(), stand.getY(), stand.getZ(), 5.5);
@@ -669,11 +679,7 @@ public final class RendTracker {
                 debuggedCandidateIds.remove(stand.getId());
                 debug("Bone thrown by " + owner + " (id=" + stand.getId()
                         + ", boneThrowEpochMs=" + now + ")");
-                if (target != null) {
-                    resolveRecentBackboneRetroactively(
-                            target.getId(), now, "Bonemerang armor-stand spawn cue"
-                    );
-                }
+                boneSpawnCue = true;
             } else {
                 debugSkipOnce(stand.getId(), "Backbone bone candidate skipped: no nearby thrower was found.");
             }
@@ -683,7 +689,7 @@ public final class RendTracker {
 
         for (ArmorStand stand : armorStands) {
             int entityId = stand.getId();
-            if (isHologramConsumed(entityId, now)) continue;
+            if (isDamageEntityConsumed(entityId, now, true)) continue;
 
             if (isIceSprayStand(stand)) {
                 if (target != null && confirmIceSprayFromEntity(stand, target, level, now)) {
@@ -698,13 +704,15 @@ public final class RendTracker {
             }
 
             if (!stand.hasCustomName() || stand.getCustomName() == null) continue;
-            String rawText = stand.getCustomName().getString();
+            Component nameComponent = stand.getCustomName();
+            String rawText = nameComponent.getString();
+            DamageStyle damageStyle = classifyDamageStyle(nameComponent, rawText);
             String plainText = stripFormatting(rawText);
             Matcher matcher = DAMAGE_PATTERN.matcher(plainText);
             if (!matcher.matches() || !containsDigit(plainText)) {
                 if (containsDigit(plainText)) {
                     createDamageTrace(level, target, entityId, rawText, plainText, plainText,
-                            Double.NaN, now, false);
+                            Double.NaN, now, false, damageStyle);
                     debugDamageRejectionOnce(
                             entityId, rawText, plainText, Double.NaN, "hologram text did not match damage format"
                     );
@@ -716,7 +724,7 @@ public final class RendTracker {
             double damage = parseDamageValue(damageText);
             if (!Double.isFinite(damage) || damage <= 0.0) {
                 createDamageTrace(level, target, entityId, rawText, plainText, damageText,
-                        damage, now, false);
+                        damage, now, false, damageStyle);
                 debugDamageClassification(entityId, rawText, plainText, damage, "rejected",
                         "numeric damage value could not be parsed");
                 markHologramConsumed(entityId, now);
@@ -724,7 +732,7 @@ public final class RendTracker {
             }
             if (target == null) {
                 createDamageTrace(level, null, entityId, rawText, plainText, damageText,
-                        damage, now, false);
+                        damage, now, false, damageStyle);
                 debugDamageRejectionOnce(entityId, rawText, plainText, damage,
                         "no target was available");
                 markHologramConsumed(entityId, now);
@@ -734,20 +742,31 @@ public final class RendTracker {
             double radiusSq = SudConfig.devDummyMode ? 36.0 : 529.0;
             if (stand.distanceToSqr(target) > radiusSq) {
                 createDamageTrace(level, target, entityId, rawText, plainText, damageText,
-                        damage, now, false);
+                        damage, now, false, damageStyle);
                 debugDamageRejectionOnce(entityId, rawText, plainText, damage,
                         "damage hologram was outside the target radius");
                 markHologramConsumed(entityId, now);
                 continue;
             }
             DamageHologramCandidate damageCandidate = createDamageTrace(
-                    level, target, entityId, rawText, plainText, damageText, damage, now, true
+                    level, target, entityId, rawText, plainText, damageText, damage, now, true,
+                    damageStyle
             );
             if (handleDamageHologram(damageCandidate, level, target)) {
                 markHologramConsumed(entityId, now);
                 debuggedCandidateIds.remove(entityId);
             }
         }
+
+        if (boneSpawnCue && target != null) {
+            resolveRecentBackboneRetroactively(target.getId(), now, "Bonemerang armor-stand spawn cue");
+        }
+        if (arrowCountDecreased) {
+            markRendCue(level, target, now,
+                    "target arrow count decreased by " + arrowCountDecrease);
+        }
+        deferBackboneResolution = false;
+        flushDeferredBackboneResolutions();
 
         for (Entity visual : iceBlockVisuals) {
             int entityId = visual.getId();
@@ -856,12 +875,12 @@ public final class RendTracker {
 
     private static boolean recordBoneThrowEpoch(String owner, long now, String source) {
         Long previousThrowMs = recentBoneThrowEpochs.get(owner);
-        if ("Bonemerang item swap".equals(source)
-                && previousThrowMs != null
+        if (previousThrowMs != null
                 && now >= previousThrowMs
-                && now - previousThrowMs < BONE_THROW_ANCHOR_DEBOUNCE_MS) {
-            debug("Bonemerang throw anchor ignored for " + owner + ": redundant " + source
-                    + " within " + (now - previousThrowMs) + " ms of the active anchor.");
+                && now - previousThrowMs < BONE_SEQUENCE_ANCHOR_LOCK_MS) {
+            debug("Bonemerang throw anchor ignored for " + owner + ": " + source
+                    + " arrived " + (now - previousThrowMs)
+                    + " ms into the locked bone sequence.");
             return false;
         }
         recentBoneThrowEpochs.put(owner, now);
@@ -917,7 +936,8 @@ public final class RendTracker {
             String damageText,
             double damage,
             long now,
-            boolean updateLatest
+            boolean updateLatest,
+            DamageStyle damageStyle
     ) {
         String owner = "Unknown";
         int targetId = -1;
@@ -970,7 +990,8 @@ public final class RendTracker {
                 damage,
                 now,
                 throwEpochMs,
-                dtFromPrevHitMs
+                dtFromPrevHitMs,
+                damageStyle
         );
         currentDamageTrace = candidate;
         if (updateLatest && targetId >= 0) {
@@ -997,6 +1018,8 @@ public final class RendTracker {
         long now = event.timeMs;
         double damage = event.damage;
 
+        if (isDamageEntityConsumed(event.entityId, now, true)) return true;
+
         if (!event.critStyled) {
             if (hasRecentRendCue(targetId, now)) {
                 recordPull(level, target, damage, now, "Rend cue + non-crit damage hologram",
@@ -1013,8 +1036,6 @@ public final class RendTracker {
             }
             return true;
         }
-
-        if (consumedBoneDamageEntityIds.contains(event.entityId)) return true;
 
         List<BoneSequence> completedChains = findBackboneFinalChains(event, targetId);
         if (!completedChains.isEmpty()) {
@@ -1158,26 +1179,18 @@ public final class RendTracker {
         }
 
         if (hasPotentialBackboneCandidate(now)) {
-            debugDamageRejectionOnce(event.entityId, event.rawText, event.plainText, damage,
+            retainDamageHologramCandidate(event);
+            debugDamageRejectionOnce(event,
                     "a tracked bone is still inside its impact window");
             return false;
         }
 
         retainDamageHologramCandidate(event);
 
-        if (hasRecentRendCue(target.getId(), now)) {
-            recentDamageHolograms.remove(event);
-            recordPull(level, target, damage, now, "Rend cue + damage hologram", event.entityId);
-            consumeRendCue(target.getId(), now);
-            lastPullHologramMs = now;
-            lastPullHologramTargetId = target.getId();
-            debugDamageClassification(event, "pull",
-                    "recent Rend cue matched the target and no Bonemerang chain consumed this hologram");
-            return true;
-        }
-
         debugDamageClassification(event, "rejected",
-                "unmatched hologram retained in the rolling Bonemerang candidate window");
+                hasRecentRendCue(targetId, now)
+                        ? "crit/overload hologram was not routed to Pulls and no Backbone chain matched"
+                        : "unmatched hologram retained in the rolling Bonemerang candidate window");
         return true;
     }
 
@@ -1476,6 +1489,14 @@ public final class RendTracker {
     }
 
     private static int resolveRecentBackboneRetroactively(int targetId, long now, String trigger) {
+        if (deferBackboneResolution) {
+            boolean alreadyQueued = deferredBackboneResolutions.stream().anyMatch(request ->
+                    request.targetId() == targetId && request.trigger().equals(trigger));
+            if (!alreadyQueued) {
+                deferredBackboneResolutions.add(new BackboneResolutionRequest(targetId, now, trigger));
+            }
+            return 0;
+        }
         int resolvedCount = 0;
         long padding = getTimingPaddingMs();
         while (resolvedCount < 4) {
@@ -1661,6 +1682,11 @@ public final class RendTracker {
             String reason,
             String direction
     ) {
+        if (!event.critStyled) {
+            debugDamageClassification(event, "rejected",
+                    "non-crit/gray hologram was blocked from Backbone recording");
+            return;
+        }
         if (!resolvedBackboneEntityIds.add(event.entityId)) return;
         resolvedBoneChainEntityIds.add(event.entityId);
         List<String> ownerList = new ArrayList<>();
@@ -1682,6 +1708,22 @@ public final class RendTracker {
         markHologramConsumed(entityId, now);
         recentDamageHolograms.removeIf(candidate -> candidate.entityId == entityId);
         removePullContribution(entityId);
+    }
+
+    private static boolean isDamageEntityConsumed(int entityId, long now, boolean includeSeen) {
+        return (includeSeen && isHologramConsumed(entityId, now))
+                || consumedBoneDamageEntityIds.contains(entityId)
+                || resolvedBackboneEntityIds.contains(entityId)
+                || resolvedBoneChainEntityIds.contains(entityId);
+    }
+
+    private static void flushDeferredBackboneResolutions() {
+        if (deferBackboneResolution || deferredBackboneResolutions.isEmpty()) return;
+        List<BackboneResolutionRequest> requests = new ArrayList<>(deferredBackboneResolutions);
+        deferredBackboneResolutions.clear();
+        for (BackboneResolutionRequest request : requests) {
+            resolveRecentBackboneRetroactively(request.targetId(), request.timeMs(), request.trigger());
+        }
     }
 
     private static boolean hasPotentialBackboneCandidate(long now) {
@@ -2011,10 +2053,10 @@ public final class RendTracker {
         lastRendCueUsedMs = 0L;
         debug("Rend pull cue detected for target " + target.getId() + " from " + source + ".");
         resolveRecentBackboneRetroactively(target.getId(), now, "Pull cue: " + source);
-        recordRecentNonCritPull(level, target, now, source);
+        resolvePullFromRecentBuffer(level, target, now, source);
     }
 
-    private static void recordRecentNonCritPull(
+    private static void resolvePullFromRecentBuffer(
             ClientLevel level,
             LivingEntity target,
             long now,
@@ -2029,9 +2071,7 @@ public final class RendTracker {
             if (candidate.targetId != target.getId()
                     || !candidate.style.equals("non-crit")
                     || candidate.critStyled
-                    || consumedBoneDamageEntityIds.contains(candidate.entityId)
-                    || resolvedBackboneEntityIds.contains(candidate.entityId)
-                    || resolvedBoneChainEntityIds.contains(candidate.entityId)) {
+                    || isDamageEntityConsumed(candidate.entityId, now, false)) {
                 continue;
             }
             match = candidate;
@@ -2103,12 +2143,20 @@ public final class RendTracker {
     ) {
         long dtFromThrowMs = -1L;
         long dtFromPrevHitMs = -1L;
+        DamageStyle damageStyle = classifyDamageStyle(rawText);
         if (currentDamageTrace != null && currentDamageTrace.entityId == entityId) {
             dtFromThrowMs = currentDamageTrace.dtFromThrowMs();
             dtFromPrevHitMs = currentDamageTrace.dtFromPrevHitMs;
+            damageStyle = new DamageStyle(
+                    currentDamageTrace.style,
+                    currentDamageTrace.rawStyle,
+                    currentDamageTrace.critStyled
+            );
         }
-        debugDamageClassification(entityId, rawText, plainText, damage, classification, reason,
-                dtFromThrowMs, dtFromPrevHitMs);
+        debugDamageClassificationWithStyle(
+                entityId, rawText, plainText, damage, classification, reason,
+                dtFromThrowMs, dtFromPrevHitMs, damageStyle
+        );
     }
 
     private static void debugDamageClassification(
@@ -2116,7 +2164,7 @@ public final class RendTracker {
             String classification,
             String reason
     ) {
-        debugDamageClassification(
+        debugDamageClassificationWithStyle(
                 event.entityId,
                 event.rawText,
                 event.plainText,
@@ -2124,7 +2172,8 @@ public final class RendTracker {
                 classification,
                 reason,
                 event.dtFromThrowMs(),
-                event.dtFromPrevHitMs
+                event.dtFromPrevHitMs,
+                new DamageStyle(event.style, event.rawStyle, event.critStyled)
         );
     }
 
@@ -2138,7 +2187,23 @@ public final class RendTracker {
             long dtFromThrowMs,
             long dtFromPrevHitMs
     ) {
-        DamageStyle damageStyle = classifyDamageStyle(rawText);
+        debugDamageClassificationWithStyle(
+                entityId, rawText, plainText, damage, classification, reason,
+                dtFromThrowMs, dtFromPrevHitMs, classifyDamageStyle(rawText)
+        );
+    }
+
+    private static void debugDamageClassificationWithStyle(
+            int entityId,
+            String rawText,
+            String plainText,
+            double damage,
+            String classification,
+            String reason,
+            long dtFromThrowMs,
+            long dtFromPrevHitMs,
+            DamageStyle damageStyle
+    ) {
         String damageText = Double.isFinite(damage) ? Double.toString(damage) : "unparsed";
         debug("Damage hologram entity=" + entityId
                 + " damage=" + damageText
@@ -2162,6 +2227,15 @@ public final class RendTracker {
     ) {
         if (SudConfig.debugChat && debuggedCandidateIds.add(entityId)) {
             debugDamageClassification(entityId, rawText, plainText, damage, "rejected", reason);
+        }
+    }
+
+    private static void debugDamageRejectionOnce(
+            DamageHologramCandidate event,
+            String reason
+    ) {
+        if (SudConfig.debugChat && debuggedCandidateIds.add(event.entityId)) {
+            debugDamageClassification(event, "rejected", reason);
         }
     }
 
@@ -2380,6 +2454,56 @@ public final class RendTracker {
         String rawStyle = "codes=" + (colorCodes.isEmpty() ? "none" : String.join(",", colorCodes))
                 + ";markers=" + (markers.isEmpty() ? "none" : String.join("", markers));
         return new DamageStyle(style, rawStyle, critStyled);
+    }
+
+    private static DamageStyle classifyDamageStyle(Component component, String rawText) {
+        DamageStyle textStyle = classifyDamageStyle(rawText);
+        LinkedHashSet<Integer> componentColors = new LinkedHashSet<>();
+        collectComponentColors(component, componentColors);
+        boolean componentGray = componentColors.stream().anyMatch(RendTracker::isGrayTextColor);
+        boolean componentCritColor = componentColors.stream().anyMatch(color ->
+                color != 0xFFFFFF && color != 0x000000 && !isGrayTextColor(color));
+        boolean rawGray = textStyle.rawStyle().contains("§7")
+                || textStyle.rawStyle().contains("§8");
+
+        String style = textStyle.style();
+        boolean critStyled = textStyle.critStyled();
+        if (rawGray || componentGray) {
+            style = "non-crit";
+            critStyled = false;
+        } else if (!critStyled && componentCritColor) {
+            style = "crit";
+            critStyled = true;
+        }
+
+        String componentStyle = componentColors.isEmpty()
+                ? "none"
+                : componentColors.stream()
+                    .map(color -> String.format(Locale.ROOT, "#%06X", color))
+                    .reduce((left, right) -> left + "," + right)
+                    .orElse("none");
+        return new DamageStyle(style, textStyle.rawStyle() + ";componentColors=" + componentStyle,
+                critStyled);
+    }
+
+    private static void collectComponentColors(Component component, Set<Integer> colors) {
+        if (component == null) return;
+        var color = component.getStyle().getColor();
+        if (color != null) {
+            colors.add(color.getValue());
+        }
+        for (Component sibling : component.getSiblings()) {
+            collectComponentColors(sibling, colors);
+        }
+    }
+
+    private static boolean isGrayTextColor(int color) {
+        int red = (color >> 16) & 0xFF;
+        int green = (color >> 8) & 0xFF;
+        int blue = color & 0xFF;
+        return Math.max(red, Math.max(green, blue)) - Math.min(red, Math.min(green, blue)) <= 6
+                && red >= 32
+                && red <= 224;
     }
 
     private static String formatCompact(double value) {

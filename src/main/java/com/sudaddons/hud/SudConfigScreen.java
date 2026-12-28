@@ -2,6 +2,7 @@ package com.sudaddons.hud;
 
 import com.sudaddons.config.SudConfig;
 import com.sudaddons.rend.RendTracker;
+import com.sudaddons.updater.ReleaseUpdateChecker;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -11,7 +12,7 @@ import net.minecraft.network.chat.Component;
 
 public class SudConfigScreen extends Screen {
     private static final int PANEL_WIDTH = 250;
-    private static final int PANEL_HEIGHT = 210;
+    private static final int PANEL_HEIGHT = 238;
     private static final int ROW_HEIGHT = 22;
     private static final int ROW_GAP = 4;
 
@@ -57,8 +58,10 @@ public class SudConfigScreen extends Screen {
         drawToggleRow(graphics, mouseX, mouseY, 1, "HUD OVERLAY", SudConfig.hudEnabled);
         drawToggleRow(graphics, mouseX, mouseY, 2, "DEV DUMMY MODE", SudConfig.devDummyMode);
         drawToggleRow(graphics, mouseX, mouseY, 3, "DEBUG CHAT", SudConfig.debugChat);
-        drawActionRow(graphics, mouseX, mouseY, 4, "EDIT HUD POSITION / SIZE");
-        drawActionRow(graphics, mouseX, mouseY, 5, "DONE");
+        drawToggleRow(graphics, mouseX, mouseY, 4, "AUTO UPDATE RELEASES",
+                SudConfig.autoUpdateFromReleases);
+        drawActionRow(graphics, mouseX, mouseY, 5, "EDIT HUD POSITION / SIZE");
+        drawActionRow(graphics, mouseX, mouseY, 6, "DONE");
     }
 
     @Override
@@ -67,7 +70,7 @@ public class SudConfigScreen extends Screen {
             return super.mouseClicked(event, doubleClick);
         }
 
-        for (int row = 0; row < 6; row++) {
+        for (int row = 0; row < 7; row++) {
             if (!isInsideRow(event.x(), event.y(), row)) continue;
             switch (row) {
                 case 0 -> {
@@ -88,11 +91,17 @@ public class SudConfigScreen extends Screen {
                     }
                 }
                 case 3 -> SudConfig.debugChat = !SudConfig.debugChat;
-                case 4 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
-                case 5 -> this.onClose();
+                case 4 -> {
+                    SudConfig.autoUpdateFromReleases = !SudConfig.autoUpdateFromReleases;
+                    if (SudConfig.autoUpdateFromReleases) {
+                        ReleaseUpdateChecker.checkForUpdates();
+                    }
+                }
+                case 5 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
+                case 6 -> this.onClose();
                 default -> throw new IllegalStateException("Unexpected settings row: " + row);
             }
-            if (row < 4) SudConfig.save();
+            if (row < 5) SudConfig.save();
             return true;
         }
 
@@ -137,7 +146,7 @@ public class SudConfigScreen extends Screen {
         graphics.fill(x, y, x + width, y + ROW_HEIGHT,
                 hovered ? 0x883A3444 : 0x662A2D3A);
         graphics.text(this.font, label, x + 9, y + 7,
-                row == 4 ? 0xFFCBD5E1 : 0xFFE9D5FF, true);
+                row == 5 ? 0xFFCBD5E1 : 0xFFE9D5FF, true);
     }
 
     private int rowY(int row) {
