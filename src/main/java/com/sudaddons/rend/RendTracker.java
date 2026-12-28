@@ -1284,7 +1284,25 @@ public final class RendTracker {
                 }
             }
         }
-        return best;
+        if (best != null) return best;
+        if (!event.critStyled || hasRecentRendCue(targetId, event.timeMs)) return null;
+
+        DamageHologramCandidate singleHitReference = recentDamageHistory.stream()
+                .filter(candidate -> candidate != event
+                        && candidate.targetId == targetId
+                        && candidate.owner.equals(event.owner)
+                        && candidate.critStyled
+                        && candidate.damage > 0.0
+                        && candidate.timeMs >= earliestBoneHitMs
+                        && candidate.timeMs <= event.timeMs - 250L
+                        && !resolvedBackboneEntityIds.contains(candidate.entityId))
+                .filter(candidate -> event.damage / candidate.damage >= minimumRatio)
+                .max(Comparator.comparingDouble(candidate -> candidate.damage))
+                .orElse(null);
+        if (singleHitReference == null) return null;
+        return new ThrowAnchoredBackboneMatch(
+                List.of(singleHitReference), event.damage / singleHitReference.damage
+        );
     }
 
     private static DamagePairMatch matchRollingBonePair(DamageHologramCandidate event) {
