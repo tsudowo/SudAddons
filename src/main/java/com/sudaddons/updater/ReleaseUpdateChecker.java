@@ -136,7 +136,6 @@ public final class ReleaseUpdateChecker {
                     script.toString()
             )
                     .directory(updatesDirectory.toFile())
-                    .redirectInput(ProcessBuilder.Redirect.DISCARD)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
