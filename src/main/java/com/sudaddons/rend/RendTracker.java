@@ -13,10 +13,13 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.cubemob.MagmaCube;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -64,8 +67,8 @@ public final class RendTracker {
     private static final long SAME_TICK_AMBIGUITY_MS = 110L;
     private static final long ICE_SPRAY_COOLDOWN_MS = 1500L;
     private static final long ICE_SPRAY_CONFIRM_WINDOW_MS = 1300L;
-    private static final double ICE_SPRAY_ENTITY_HITBOX_MARGIN = 4.0;
     private static final double ICE_SPRAY_PARTICLE_HITBOX_MARGIN = 3.0;
+    private static final double ICE_SPRAY_VISUAL_ABOVE_TARGET_MAX = 3.0;
     private static final long REND_PULL_CUE_WINDOW_MS = 900L;
     private static final long BACKBONE_PULL_EXCLUSION_MS = 1000L;
     private static final long RECENT_HELD_WINDOW_MS = 550L;
@@ -409,9 +412,12 @@ public final class RendTracker {
         updateActiveBones(level, target, now);
 
         List<ArmorStand> armorStands = new ArrayList<>();
+        List<Entity> iceBlockVisuals = new ArrayList<>();
         for (Entity entity : level.entitiesForRendering()) {
             if (entity instanceof ArmorStand stand) {
                 armorStands.add(stand);
+            } else if (isIceBlockVisual(entity)) {
+                iceBlockVisuals.add(entity);
             }
         }
 
@@ -467,6 +473,20 @@ public final class RendTracker {
             if (handleDamageHologram(entityId, level, target, matcher.group(1), now)) {
                 seenEntityIds.add(entityId);
                 debuggedCandidateIds.remove(entityId);
+            }
+        }
+
+        for (Entity visual : iceBlockVisuals) {
+            int entityId = visual.getId();
+            if (seenEntityIds.contains(entityId)) continue;
+            if (target != null && confirmIceSprayFromEntity(visual, target, level, now)) {
+                seenEntityIds.add(entityId);
+                debuggedCandidateIds.remove(entityId);
+            } else if (target == null) {
+                debugSkipOnce(entityId, "Ice Spray block visual skipped: no target was available.");
+            } else {
+                debugSkipOnce(entityId,
+                        "Ice Spray block visual skipped: it was not directly above/on the target hitbox.");
             }
         }
 
@@ -761,12 +781,13 @@ public final class RendTracker {
     }
 
     private static boolean confirmIceSprayFromEntity(
-            ArmorStand stand,
+            Entity visual,
             LivingEntity target,
             ClientLevel level,
             long now
     ) {
-        double distanceSq = stand.getBoundingBox().distanceToSqr(target.getBoundingBox());
+        double distanceSq = visual.getBoundingBox().distanceToSqr(target.getBoundingBox());
+        boolean onTargetHitbox = isDirectlyOnTargetHitbox(visual, target);
         Iterator<IceSprayCandidate> candidates = pendingIceSprays.iterator();
         while (candidates.hasNext()) {
             IceSprayCandidate candidate = candidates.next();
@@ -776,15 +797,27 @@ public final class RendTracker {
                     || age > ICE_SPRAY_CONFIRM_WINDOW_MS) {
                 continue;
             }
-            if (distanceSq <= ICE_SPRAY_ENTITY_HITBOX_MARGIN * ICE_SPRAY_ENTITY_HITBOX_MARGIN) {
-                recordIceSpray(level, candidate, now, "ice entity within target hitbox");
+            if (onTargetHitbox) {
+                recordIceSpray(level, candidate, now, "ice visual directly above/on target hitbox");
                 candidates.remove();
                 return true;
             }
-            candidate.noteNearMiss("ice entity was " + formatDistance(Math.sqrt(distanceSq))
-                    + " blocks from the target hitbox");
+            candidate.noteNearMiss("ice visual was " + formatDistance(Math.sqrt(distanceSq))
+                    + " blocks from, or not above/on, the target hitbox");
         }
         return false;
+    }
+
+    private static boolean isDirectlyOnTargetHitbox(Entity visual, LivingEntity target) {
+        AABB visualBox = visual.getBoundingBox();
+        AABB targetBox = target.getBoundingBox();
+        boolean overlapsX = visualBox.maxX >= targetBox.minX - 0.5
+                && visualBox.minX <= targetBox.maxX + 0.5;
+        boolean overlapsZ = visualBox.maxZ >= targetBox.minZ - 0.5
+                && visualBox.minZ <= targetBox.maxZ + 0.5;
+        boolean onOrAbove = visualBox.maxY >= targetBox.minY - 0.5
+                && visualBox.minY <= targetBox.maxY + ICE_SPRAY_VISUAL_ABOVE_TARGET_MAX;
+        return overlapsX && overlapsZ && onOrAbove;
     }
 
     private static void evaluatePendingIceSprays(ClientLevel level, LivingEntity target, long now) {
@@ -828,7 +861,12 @@ public final class RendTracker {
 
     private static boolean isIceSprayParticle(ParticleOptions particle) {
         ParticleType<?> type = particle.getType();
-        if (type == ParticleTypes.SNOWFLAKE || type == ParticleTypes.ITEM_SNOWBALL) return true;
+        if (type == ParticleTypes.POOF
+                || type == ParticleTypes.CLOUD
+                || type == ParticleTypes.SNOWFLAKE
+                || type == ParticleTypes.ITEM_SNOWBALL) {
+            return true;
+        }
         if (particle instanceof BlockParticleOption blockParticle) {
             return blockParticle.getState().is(Blocks.ICE)
                     || blockParticle.getState().is(Blocks.PACKED_ICE)
@@ -946,8 +984,28 @@ public final class RendTracker {
 
     private static boolean isIceSprayStand(ArmorStand stand) {
         ItemStack head = stand.getItemBySlot(EquipmentSlot.HEAD);
-        if (head.isEmpty()) return false;
-        return head.getItem() == Items.ICE || head.getItem() == Items.PACKED_ICE;
+        ItemStack hand = stand.getItemBySlot(EquipmentSlot.MAINHAND);
+        ItemStack offhand = stand.getItemBySlot(EquipmentSlot.OFFHAND);
+        return isIceSprayItem(head) || isIceSprayItem(hand) || isIceSprayItem(offhand);
+    }
+
+    private static boolean isIceBlockVisual(Entity entity) {
+        if (entity instanceof FallingBlockEntity fallingBlock) {
+            return isIceBlock(fallingBlock.getBlockState().getBlock());
+        }
+        if (entity instanceof Display.BlockDisplay blockDisplay) {
+            return isIceBlock(blockDisplay.getBlockState().getBlock());
+        }
+        return entity instanceof ItemEntity itemEntity && isIceSprayItem(itemEntity.getItem());
+    }
+
+    private static boolean isIceBlock(net.minecraft.world.level.block.Block block) {
+        return block == Blocks.ICE || block == Blocks.PACKED_ICE;
+    }
+
+    private static boolean isIceSprayItem(ItemStack stack) {
+        return !stack.isEmpty()
+                && (stack.getItem() == Items.ICE || stack.getItem() == Items.PACKED_ICE);
     }
 
     private static Player findNearestPlayer(ClientLevel level, double x, double y, double z, double maxDist) {
