@@ -41,6 +41,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -169,6 +170,7 @@ public final class RendTracker {
     private record BoneHitClassification(String classification, String reason) {}
     private record DamageStyle(String style, String rawStyle, boolean critStyled) {}
     private record BackboneResolutionRequest(int targetId, long timeMs, String trigger) {}
+    private record KuudraBackboneAnchor(String owner, long throwEpochMs) {}
     private record ThrowAnchoredBackboneMatch(
             List<DamageHologramCandidate> boneHits,
             double ratio
@@ -217,7 +219,7 @@ public final class RendTracker {
     private static final double ICE_SPRAY_VISUAL_ABOVE_TARGET_MAX = 3.0;
     private static final long REND_PULL_CUE_WINDOW_MS = 900L;
     private static final long REND_PULL_HOLOGRAM_LOOKBACK_MS = 700L;
-    private static final long BACKBONE_PULL_EXCLUSION_MS = 1000L;
+    private static final long BACKBONE_HP_SPLIT_CHECK_MS = 75L;
     private static final long RECENT_HELD_WINDOW_MS = 550L;
     private static final int MAX_PENDING_ICE_SPRAYS = 8;
 
@@ -234,9 +236,9 @@ public final class RendTracker {
     private static long lastRendCueUsedMs = 0L;
     private static long lastBackboneDamageMs = 0L;
     private static double lastBackboneDamageValue;
-    private static long lastBoneDamageMs;
     private static long lastPullHologramMs;
     private static int lastPullHologramTargetId = -1;
+    private static double lastPullHologramDamage;
 
     private static final List<TrackedBone> activeBones = new ArrayList<>();
     private static final List<BoneSequence> boneSequences = new ArrayList<>();
@@ -245,6 +247,7 @@ public final class RendTracker {
     private static final Map<Integer, DamageHologramCandidate> damageHistoryByEntityId = new HashMap<>();
     private static final Map<TargetOwnerKey, Long> latestDamageHologramTimes = new HashMap<>();
     private static final Map<String, Long> recentBoneThrowEpochs = new HashMap<>();
+    private static final Map<String, Long> recordedKuudraBackboneThrowEpochs = new HashMap<>();
     private static final Set<Integer> consumedBoneDamageEntityIds = new HashSet<>();
     private static final Set<Integer> resolvedBackboneEntityIds = new HashSet<>();
     private static final Set<Integer> resolvedBoneChainEntityIds = new HashSet<>();
@@ -328,6 +331,7 @@ public final class RendTracker {
         long lastHitMs;
         double damage;
         double backboneReferenceDamage;
+        boolean estimated;
         String source;
         final List<PullHitContribution> contributions = new ArrayList<>();
 
@@ -336,6 +340,7 @@ public final class RendTracker {
             lastHitMs = 0L;
             damage = 0.0;
             backboneReferenceDamage = 0.0;
+            estimated = false;
             pullers.clear();
             source = null;
             for (PullHitContribution hit : contributions) {
@@ -343,6 +348,7 @@ public final class RendTracker {
                 lastHitMs = Math.max(lastHitMs, hit.timeMs());
                 damage += hit.damage();
                 backboneReferenceDamage = Math.max(backboneReferenceDamage, hit.backboneReferenceDamage());
+                estimated |= hit.source().contains("HP delta");
                 pullers.addAll(hit.pullers());
                 source = source == null || source.equals(hit.source()) ? hit.source() : "grouped";
             }
@@ -375,9 +381,9 @@ public final class RendTracker {
         lastRendCueUsedMs = 0L;
         lastBackboneDamageMs = 0L;
         lastBackboneDamageValue = 0.0;
-        lastBoneDamageMs = 0L;
         lastPullHologramMs = 0L;
         lastPullHologramTargetId = -1;
+        lastPullHologramDamage = 0.0;
         activeBones.clear();
         boneSequences.clear();
         recentDamageHolograms.clear();
@@ -385,6 +391,7 @@ public final class RendTracker {
         damageHistoryByEntityId.clear();
         latestDamageHologramTimes.clear();
         recentBoneThrowEpochs.clear();
+        recordedKuudraBackboneThrowEpochs.clear();
         consumedBoneDamageEntityIds.clear();
         resolvedBackboneEntityIds.clear();
         resolvedBoneChainEntityIds.clear();
@@ -426,6 +433,7 @@ public final class RendTracker {
         damageHistoryByEntityId.clear();
         latestDamageHologramTimes.clear();
         recentBoneThrowEpochs.clear();
+        recordedKuudraBackboneThrowEpochs.clear();
         consumedBoneDamageEntityIds.clear();
         resolvedBackboneEntityIds.clear();
         resolvedBoneChainEntityIds.clear();
@@ -441,9 +449,9 @@ public final class RendTracker {
         lastRendCueUsedMs = 0L;
         lastBackboneDamageMs = 0L;
         lastBackboneDamageValue = 0.0;
-        lastBoneDamageMs = 0L;
         lastPullHologramMs = 0L;
         lastPullHologramTargetId = -1;
+        lastPullHologramDamage = 0.0;
         boneSequences.clear();
         completedPullGroups.clear();
         seenBoneEntityIds.clear();
@@ -795,22 +803,47 @@ public final class RendTracker {
                 if (lastTargetHp > 0f && hp < lastTargetHp) {
                     float delta = lastTargetHp - hp;
                     if (!SudConfig.devDummyMode && target instanceof MagmaCube && delta > 0f) {
-                        if (now - lastBackboneDamageMs <= BACKBONE_PULL_EXCLUSION_MS
-                                || now - lastBoneDamageMs <= BACKBONE_PULL_EXCLUSION_MS
-                                || hasRecentBackboneImpact(now)
-                                || hasPotentialBackboneCandidate(now)) {
-                            debug("Kuudra HP delta ignored: Backbone impact was matched or is still in its timing window.");
-                        } else if (lastPullHologramTargetId == target.getId()
-                                && now - lastPullHologramMs <= SudConfig.pullGroupingWindowMs) {
-                            debug("Kuudra HP delta ignored: matching Pull hologram was already recorded.");
-                        } else if (hasRecentRendCue(target.getId(), now)) {
-                            double scaledDamage = delta * KUUDRA_LAIR_HP_SCALE;
-                            recordPull(level, target, scaledDamage, now, "Rend cue + HP delta");
-                            consumeRendCue(target.getId(), now);
-                            lastPullHologramMs = now;
-                            lastPullHologramTargetId = target.getId();
+                        double scaledDamage = delta * KUUDRA_LAIR_HP_SCALE;
+                        long msSinceBackbone = lastBackboneDamageMs > 0L
+                                ? now - lastBackboneDamageMs
+                                : -1L;
+                        boolean recentRendCue = hasRecentRendCue(target.getId(), now);
+                        boolean recentPullHolder = !recentRendCue
+                                && hasRecentTerminatorOrBowHolder(level, target, now);
+                        String cueSource = recentRendCue
+                                ? "Rend cue"
+                                : recentPullHolder ? "recent Terminator/bow holder" : "none";
+
+                        if (isExactRecentBackboneHpDuplicate(scaledDamage, msSinceBackbone)) {
+                            debugIgnoredKuudraHpDelta(
+                                    delta, scaledDamage, cueSource, msSinceBackbone,
+                                    "exact duplicate of the Backbone tick"
+                            );
+                        } else if (target.getId() == lastPullHologramTargetId
+                                && now - lastPullHologramMs <= BACKBONE_HP_SPLIT_CHECK_MS
+                                && Double.compare(scaledDamage, lastPullHologramDamage) == 0) {
+                            debugIgnoredKuudraHpDelta(
+                                    delta, scaledDamage, cueSource, msSinceBackbone,
+                                    "exact duplicate of the recently recorded Pull tick"
+                            );
                         } else {
-                            debug("Kuudra HP delta ignored: no recent Rend cue (target arrow-count drop or Rend sound).");
+                            KuudraBackboneAnchor backboneAnchor =
+                                    findUnrecordedKuudraBackboneAnchor(now);
+                            if (backboneAnchor != null) {
+                                recordEstimatedKuudraBackbone(backboneAnchor, scaledDamage, now);
+                            } else if (recentRendCue || recentPullHolder) {
+                                recordPull(level, target, scaledDamage, now,
+                                        cueSource + " + HP delta (est.)");
+                                if (recentRendCue) consumeRendCue(target.getId(), now);
+                                lastPullHologramMs = now;
+                                lastPullHologramTargetId = target.getId();
+                                lastPullHologramDamage = scaledDamage;
+                            } else {
+                                debugIgnoredKuudraHpDelta(
+                                        delta, scaledDamage, cueSource, msSinceBackbone,
+                                        "no recent Rend cue or Terminator/bow holder"
+                                );
+                            }
                         }
                     }
                 }
@@ -828,6 +861,103 @@ public final class RendTracker {
             consumedHologramTimes.clear();
             debuggedCandidateIds.clear();
         }
+    }
+
+    private static KuudraBackboneAnchor findUnrecordedKuudraBackboneAnchor(long now) {
+        long padding = getTimingPaddingMs();
+        KuudraBackboneAnchor best = null;
+        for (Map.Entry<String, Long> entry : recentBoneThrowEpochs.entrySet()) {
+            long throwEpochMs = entry.getValue();
+            if (timingCorridorScore(
+                    now - throwEpochMs,
+                    THROW_ANCHORED_BACKBONE_MIN_MS,
+                    THROW_ANCHORED_BACKBONE_MAX_MS,
+                    padding
+            ) <= 0.0 || Objects.equals(
+                    recordedKuudraBackboneThrowEpochs.get(entry.getKey()), throwEpochMs
+            )) {
+                continue;
+            }
+            if (best == null || throwEpochMs > best.throwEpochMs()) {
+                best = new KuudraBackboneAnchor(entry.getKey(), throwEpochMs);
+            }
+        }
+        for (TrackedBone bone : activeBones) {
+            long throwEpochMs = bone.boneThrowEpochMs;
+            if (timingCorridorScore(
+                    now - throwEpochMs,
+                    THROW_ANCHORED_BACKBONE_MIN_MS,
+                    THROW_ANCHORED_BACKBONE_MAX_MS,
+                    padding
+            ) <= 0.0 || Objects.equals(
+                    recordedKuudraBackboneThrowEpochs.get(bone.owner), throwEpochMs
+            )) {
+                continue;
+            }
+            if (best == null || throwEpochMs > best.throwEpochMs()) {
+                best = new KuudraBackboneAnchor(bone.owner, throwEpochMs);
+            }
+        }
+        return best;
+    }
+
+    private static void recordEstimatedKuudraBackbone(
+            KuudraBackboneAnchor anchor,
+            double damage,
+            long now
+    ) {
+        recordedKuudraBackboneThrowEpochs.put(anchor.owner(), anchor.throwEpochMs());
+        String row = anchor.owner() + ": ~est. " + formatCompact(damage)
+                + " (" + getElapsedFormattedAt(now) + ")";
+        addBounded(backboneRows, row, 5);
+        lastBackboneDamageMs = now;
+        lastBackboneDamageValue = damage;
+        debug("Estimated Kuudra Backbone recorded from HP delta: owner=" + anchor.owner()
+                + ", scaledDamage=" + formatCompact(damage)
+                + ", dtFromThrowMs=" + (now - anchor.throwEpochMs()) + ".");
+    }
+
+    private static boolean isExactRecentBackboneHpDuplicate(
+            double scaledDamage,
+            long msSinceBackbone
+    ) {
+        return msSinceBackbone >= 0L
+                && msSinceBackbone <= BACKBONE_HP_SPLIT_CHECK_MS
+                && Double.compare(scaledDamage, lastBackboneDamageValue) == 0;
+    }
+
+    private static boolean hasRecentTerminatorOrBowHolder(
+            ClientLevel level,
+            LivingEntity target,
+            long now
+    ) {
+        for (Player player : level.players()) {
+            if (player.distanceToSqr(target) > 256.0) continue;
+            String name = player.getName().getString();
+            Long heldAt = recentPullHolders.get(name);
+            String itemName = previousHeldItemNames.getOrDefault(name, "");
+            if (heldAt != null
+                    && now >= heldAt
+                    && now - heldAt <= RECENT_HELD_WINDOW_MS
+                    && (itemName.contains("terminator") || itemName.contains("bow"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void debugIgnoredKuudraHpDelta(
+            double hpDelta,
+            double scaledDamage,
+            String cueSource,
+            long msSinceBackbone,
+            String reason
+    ) {
+        debug("Kuudra HP delta ignored: " + reason
+                + "; hpDelta=" + formatDistance(hpDelta)
+                + ", scaledDamage=" + formatCompact(scaledDamage)
+                + ", cueSource=" + cueSource
+                + ", msSinceBackbone=" + msSinceBackbone + ".");
     }
 
     private static boolean updateHeldItemMemory(ClientLevel level, long now) {
@@ -1027,6 +1157,7 @@ public final class RendTracker {
                 consumeRendCue(targetId, now);
                 lastPullHologramMs = now;
                 lastPullHologramTargetId = targetId;
+                lastPullHologramDamage = damage;
                 debugDamageClassification(event, "pull",
                         "recent Rend cue matched a non-crit hologram; excluded from Backbone classification");
             } else {
@@ -1118,7 +1249,6 @@ public final class RendTracker {
         }
 
         if (matchedBones.isEmpty() && !duplicateBones.isEmpty()) {
-            lastBoneDamageMs = now;
             consumedBoneDamageEntityIds.add(event.entityId);
             debugDamageClassification(event, "ignored-bone-return",
                     "same damage repeated within the Bonemerang hologram dedup window");
@@ -1140,7 +1270,6 @@ public final class RendTracker {
                 bone.lastMatchedHitMs = now;
                 bone.lastMatchedDamage = damage;
             }
-            lastBoneDamageMs = now;
             consumedBoneDamageEntityIds.add(event.entityId);
             debugDamageClassification(event,
                     returnHit ? "ignored-bone-return" : "ignored-bone-out",
@@ -1165,7 +1294,6 @@ public final class RendTracker {
                             : -1L)
                         + ", dtFromPrevHitMs=" + (now - sequence.outgoingAtMs));
             }
-            lastBoneDamageMs = now;
             consumedBoneDamageEntityIds.add(event.entityId);
             debugDamageClassification(event, "ignored-bone-return",
                     "tracked outgoing/return ratio matched without an active projectile entity; owners="
@@ -1349,7 +1477,6 @@ public final class RendTracker {
         boneSequences.add(sequence);
         consumedBoneDamageEntityIds.add(best.outgoing().entityId);
         consumedBoneDamageEntityIds.add(event.entityId);
-        lastBoneDamageMs = event.timeMs;
         debugDamageClassification(best.outgoing(), "ignored-bone-out",
                 "rolling hologram pair opened; return/outgoing="
                         + formatDistance(best.ratio()) + ", dtFromPrevHitMs="
@@ -1710,6 +1837,9 @@ public final class RendTracker {
         List<String> ownerList = new ArrayList<>();
         owners.forEach(ownerList::add);
         String ownerText = ownerList.isEmpty() ? event.owner : String.join(" / ", ownerList);
+        if (!SudConfig.devDummyMode && event.boneThrowEpochMs > 0L) {
+            recordedKuudraBackboneThrowEpochs.put(event.owner, event.boneThrowEpochMs);
+        }
         String row = ownerText + ": " + event.damageText
                 + " (" + getElapsedFormattedAt(event.timeMs) + ")";
         addBounded(backboneRows, row, 5);
@@ -1758,17 +1888,6 @@ public final class RendTracker {
             }
             double potentialImpactDistanceSq = (SudConfig.devDummyMode ? 4.0 : 25.0) * 4.0;
             if (bone.impactTimeMs < 0L && bone.closestDistSq <= potentialImpactDistanceSq) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasRecentBackboneImpact(long now) {
-        for (TrackedBone bone : activeBones) {
-            if (bone.impactTimeMs > 0L
-                    && now - bone.impactTimeMs >= 0L
-                    && now - bone.impactTimeMs <= BACKBONE_PULL_EXCLUSION_MS) {
                 return true;
             }
         }
@@ -1899,7 +2018,8 @@ public final class RendTracker {
 
     private static String formatPullGroup(PendingPull group) {
         return String.join(" / ", group.pullers) + ": "
-                + formatCompact(group.damage) + " (" + getElapsedFormattedAt(group.firstHitMs) + ")";
+                + formatCompact(group.damage) + (group.estimated ? " (est.)" : "")
+                + " (" + getElapsedFormattedAt(group.firstHitMs) + ")";
     }
 
     private static double parseDamageValue(String value) {
@@ -2107,6 +2227,7 @@ public final class RendTracker {
         consumeRendCue(target.getId(), now);
         lastPullHologramMs = now;
         lastPullHologramTargetId = target.getId();
+        lastPullHologramDamage = match.damage;
         debugDamageClassification(match, "pull",
                 "non-crit hologram matched the subsequent Rend cue within "
                         + REND_PULL_HOLOGRAM_LOOKBACK_MS + " ms");
