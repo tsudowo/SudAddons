@@ -193,7 +193,7 @@ public final class RendTracker {
     private static final long IMPACT_MATCH_WINDOW_MS = 220L;
     private static final long BONE_HIT_DEDUP_WINDOW_MS = 300L;
     private static final long BONE_RETURN_WINDOW_MS = 1800L;
-    private static final long BACKBONE_POST_RETURN_MIN_MS = 1500L;
+    private static final long BACKBONE_POST_RETURN_MIN_MS = 500L;
     private static final long BACKBONE_POST_RETURN_MAX_MS = 2500L;
     private static final long RETRO_BACKBONE_MIN_GAP_MS = 500L;
     private static final long RETRO_BACKBONE_MAX_GAP_MS = 3000L;
@@ -2069,7 +2069,6 @@ public final class RendTracker {
             long ageMs = now - candidate.timeMs;
             if (ageMs < 0L || ageMs > REND_PULL_HOLOGRAM_LOOKBACK_MS) continue;
             if (candidate.targetId != target.getId()
-                    || !candidate.style.equals("non-crit")
                     || candidate.critStyled
                     || isDamageEntityConsumed(candidate.entityId, now, false)) {
                 continue;
