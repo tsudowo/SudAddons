@@ -3,7 +3,15 @@ package com.sudaddons.rend;
 import com.sudaddons.config.SudConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.particles.BlockParticleOption;
+import net.minecraft.core.particles.ColorParticleOption;
+import net.minecraft.core.particles.ItemParticleOption;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleType;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -15,6 +23,9 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -52,8 +63,11 @@ public final class RendTracker {
     private static final long IMPACT_MATCH_WINDOW_MS = 220L;
     private static final long SAME_TICK_AMBIGUITY_MS = 110L;
     private static final long ICE_SPRAY_COOLDOWN_MS = 1500L;
-    private static final long ICE_SPRAY_CONFIRM_WINDOW_MS = 750L;
-    private static final double ICE_SPRAY_ENTITY_HIT_DISTANCE_SQ = 6.25;
+    private static final long ICE_SPRAY_CONFIRM_WINDOW_MS = 1300L;
+    private static final double ICE_SPRAY_ENTITY_HITBOX_MARGIN = 4.0;
+    private static final double ICE_SPRAY_PARTICLE_HITBOX_MARGIN = 3.0;
+    private static final long REND_PULL_CUE_WINDOW_MS = 900L;
+    private static final long BACKBONE_PULL_EXCLUSION_MS = 1000L;
     private static final long RECENT_HELD_WINDOW_MS = 550L;
     private static final int MAX_PENDING_ICE_SPRAYS = 8;
 
@@ -64,9 +78,14 @@ public final class RendTracker {
     private static long lastIceSprayMs = 0L;
     private static float lastTargetHp = -1f;
     private static int lastTargetId = -1;
+    private static int lastTargetArrowCount = -1;
+    private static long lastRendCueMs = 0L;
+    private static int lastRendCueTargetId = -1;
+    private static long lastBackboneDamageMs = 0L;
 
     private static final List<TrackedBone> activeBones = new ArrayList<>();
     private static final Set<Integer> seenEntityIds = new HashSet<>();
+    private static final Set<Integer> seenBoneEntityIds = new HashSet<>();
     private static final Set<Integer> debuggedCandidateIds = new HashSet<>();
     private static final Map<String, Long> recentIceSprayHolders = new HashMap<>();
     private static final Map<String, Long> recentPullHolders = new HashMap<>();
@@ -90,14 +109,46 @@ public final class RendTracker {
         }
     }
 
-    private record IceSprayCandidate(
-            long timeMs,
-            int targetId,
-            double soundX,
-            double soundY,
-            double soundZ,
-            IceSprayStatus initialStatus
-    ) {}
+    private static final class IceSprayCandidate {
+        private final long timeMs;
+        private final int targetId;
+        private final double soundX;
+        private final double soundY;
+        private final double soundZ;
+        private final float initialHealth;
+        private final IceSprayStatus initialStatus;
+        private String lastNearMiss;
+
+        IceSprayCandidate(
+                long timeMs,
+                int targetId,
+                double soundX,
+                double soundY,
+                double soundZ,
+                float initialHealth,
+                IceSprayStatus initialStatus
+        ) {
+            this.timeMs = timeMs;
+            this.targetId = targetId;
+            this.soundX = soundX;
+            this.soundY = soundY;
+            this.soundZ = soundZ;
+            this.initialHealth = initialHealth;
+            this.initialStatus = initialStatus;
+        }
+
+        long timeMs() { return timeMs; }
+        int targetId() { return targetId; }
+        double soundX() { return soundX; }
+        double soundY() { return soundY; }
+        double soundZ() { return soundZ; }
+        float initialHealth() { return initialHealth; }
+        IceSprayStatus initialStatus() { return initialStatus; }
+
+        void noteNearMiss(String reason) {
+            lastNearMiss = reason;
+        }
+    }
 
     private static final class PendingPull {
         final long firstHitMs;
@@ -124,8 +175,13 @@ public final class RendTracker {
         lastIceSprayMs = 0L;
         lastTargetHp = -1f;
         lastTargetId = -1;
+        lastTargetArrowCount = -1;
+        lastRendCueMs = 0L;
+        lastRendCueTargetId = -1;
+        lastBackboneDamageMs = 0L;
         activeBones.clear();
         seenEntityIds.clear();
+        seenBoneEntityIds.clear();
         debuggedCandidateIds.clear();
         pendingIceSprays.clear();
         pendingPull = null;
@@ -149,6 +205,11 @@ public final class RendTracker {
         recentPullHolders.clear();
         lastTargetHp = -1f;
         lastTargetId = -1;
+        lastTargetArrowCount = -1;
+        lastRendCueMs = 0L;
+        lastRendCueTargetId = -1;
+        lastBackboneDamageMs = 0L;
+        seenBoneEntityIds.clear();
         backboneRows.clear();
         pullRows.clear();
         iceSprayLine = "Waiting...";
@@ -220,6 +281,22 @@ public final class RendTracker {
         if (!mc.isSameThread() || mc.level == null || mc.player == null) return;
 
         String soundId = packet.getSound().value().location().toString();
+        if (isRendPullSound(soundId) && !SudConfig.devDummyMode) {
+            LivingEntity target = findTarget(mc.level, mc.player);
+            if (target != null) {
+                double distanceSq = distanceToBoxSq(
+                        target.getBoundingBox(), packet.getX(), packet.getY(), packet.getZ()
+                );
+                if (distanceSq <= 400.0) {
+                    markRendCue(target, System.currentTimeMillis(), "sound " + soundId);
+                } else {
+                    debug("Rend sound cue ignored: it was " + formatDistance(Math.sqrt(distanceSq))
+                            + " blocks from the target hitbox.");
+                }
+            } else {
+                debug("Rend sound cue ignored: no target was available.");
+            }
+        }
         if (!soundId.contains("ender_dragon.growl")) return;
 
         LivingEntity target = findTarget(mc.level, mc.player);
@@ -228,10 +305,11 @@ public final class RendTracker {
             return;
         }
 
-        double maxRangeSq = SudConfig.devDummyMode ? 144.0 : 484.0;
-        double distanceSq = target.distanceToSqr(packet.getX(), packet.getY(), packet.getZ());
+        double maxRangeSq = SudConfig.devDummyMode ? 144.0 : 900.0;
+        double distanceSq = distanceToBoxSq(target.getBoundingBox(), packet.getX(), packet.getY(), packet.getZ());
         if (distanceSq > maxRangeSq) {
-            debug("Ice Spray sound rejected: sound was outside the target candidate radius.");
+            debug("Ice Spray sound rejected: sound was " + formatDistance(Math.sqrt(distanceSq))
+                    + " blocks outside the target candidate radius.");
             return;
         }
 
@@ -258,9 +336,49 @@ public final class RendTracker {
                 packet.getX(),
                 packet.getY(),
                 packet.getZ(),
+                target.getHealth(),
                 IceSprayStatus.capture(target)
         ));
-        debug("Ice Spray sound candidate opened for target " + target.getId() + "; awaiting landing evidence.");
+        debug("Ice Spray sound candidate opened for target " + target.getId()
+                + " (hitbox distance " + formatDistance(Math.sqrt(distanceSq))
+                + " blocks); awaiting landing evidence.");
+    }
+
+    public static void onParticlePacket(ClientboundLevelParticlesPacket packet) {
+        if (!SudConfig.rendHelperEnabled || !trackingActive || pendingIceSprays.isEmpty()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.isSameThread() || mc.level == null) return;
+
+        ParticleOptions particle = packet.particle();
+        ParticleType<?> type = particle.getType();
+        String particleId = String.valueOf(BuiltInRegistries.PARTICLE_TYPE.getKey(type));
+        boolean freezeParticle = isIceSprayParticle(particle);
+        long now = System.currentTimeMillis();
+
+        Iterator<IceSprayCandidate> candidates = pendingIceSprays.iterator();
+        while (candidates.hasNext()) {
+            IceSprayCandidate candidate = candidates.next();
+            long age = now - candidate.timeMs();
+            if (age < 0L || age > ICE_SPRAY_CONFIRM_WINDOW_MS) continue;
+            Entity entity = mc.level.getEntity(candidate.targetId());
+            if (!(entity instanceof LivingEntity target)) {
+                candidate.noteNearMiss("target entity was unavailable for particle proximity check");
+                continue;
+            }
+
+            double distanceSq = distanceToBoxSq(target.getBoundingBox(), packet.x(), packet.y(), packet.z());
+            if (distanceSq <= ICE_SPRAY_PARTICLE_HITBOX_MARGIN * ICE_SPRAY_PARTICLE_HITBOX_MARGIN) {
+                if (freezeParticle) {
+                    recordIceSpray(mc.level, candidate, now, "near-target " + particleId + " particle");
+                    candidates.remove();
+                    return;
+                }
+                candidate.noteNearMiss("unrecognized particle " + particleId + " was near the target");
+            } else if (freezeParticle) {
+                candidate.noteNearMiss("freeze particle " + particleId + " was "
+                        + formatDistance(Math.sqrt(distanceSq)) + " blocks from the target hitbox");
+            }
+        }
     }
 
     public static void tick(Minecraft mc) {
@@ -298,12 +416,12 @@ public final class RendTracker {
         }
 
         for (ArmorStand stand : armorStands) {
-            if (seenEntityIds.contains(stand.getId()) || !isBonemerangStand(stand)) continue;
+            if (seenBoneEntityIds.contains(stand.getId()) || !isBonemerangStand(stand)) continue;
             Player thrower = findNearestPlayer(level, stand.getX(), stand.getY(), stand.getZ(), 5.5);
             if (thrower != null) {
                 String owner = thrower.getName().getString();
                 activeBones.add(new TrackedBone(stand.getId(), owner, now));
-                seenEntityIds.add(stand.getId());
+                seenBoneEntityIds.add(stand.getId());
                 debuggedCandidateIds.remove(stand.getId());
                 debug("Bone thrown by " + owner + " (id=" + stand.getId() + ")");
             } else {
@@ -313,7 +431,7 @@ public final class RendTracker {
 
         for (ArmorStand stand : armorStands) {
             int entityId = stand.getId();
-            if (seenEntityIds.contains(entityId) || isBonemerangStand(stand)) continue;
+            if (seenEntityIds.contains(entityId)) continue;
 
             if (isIceSprayStand(stand)) {
                 if (target != null && confirmIceSprayFromEntity(stand, target, level, now)) {
@@ -356,16 +474,34 @@ public final class RendTracker {
             if (target.getId() != lastTargetId) {
                 lastTargetId = target.getId();
                 lastTargetHp = target.getHealth();
+                lastTargetArrowCount = target.getArrowCount();
+                lastRendCueMs = 0L;
+                lastRendCueTargetId = -1;
             } else {
+                int arrowCount = target.getArrowCount();
+                if (!SudConfig.devDummyMode && arrowCount < lastTargetArrowCount) {
+                    markRendCue(target, now, "target arrow count decreased by "
+                            + (lastTargetArrowCount - arrowCount));
+                }
+
                 float hp = target.getHealth();
                 if (lastTargetHp > 0f && hp < lastTargetHp) {
                     float delta = lastTargetHp - hp;
                     if (!SudConfig.devDummyMode && target instanceof MagmaCube && delta > 0f) {
-                        double scaledDamage = delta * KUUDRA_LAIR_HP_SCALE;
-                        recordPull(level, target, scaledDamage, now, "hp-delta");
+                        if (now - lastBackboneDamageMs <= BACKBONE_PULL_EXCLUSION_MS
+                                || hasRecentBackboneImpact(now)
+                                || hasPotentialBackboneCandidate(now)) {
+                            debug("Kuudra HP delta ignored: Backbone impact was matched or is still in its timing window.");
+                        } else if (hasRecentRendCue(target.getId(), now)) {
+                            double scaledDamage = delta * KUUDRA_LAIR_HP_SCALE;
+                            recordPull(level, target, scaledDamage, now, "Rend cue + HP delta");
+                        } else {
+                            debug("Kuudra HP delta ignored: no recent Rend cue (target arrow-count drop or Rend sound).");
+                        }
                     }
                 }
                 lastTargetHp = hp;
+                lastTargetArrowCount = arrowCount;
             }
         }
 
@@ -374,6 +510,7 @@ public final class RendTracker {
 
         if (seenEntityIds.size() > 5000) {
             seenEntityIds.clear();
+            seenBoneEntityIds.clear();
             debuggedCandidateIds.clear();
         }
     }
@@ -415,8 +552,8 @@ public final class RendTracker {
                 continue;
             }
 
-            double distSq = ent.distanceToSqr(target);
-            double hitThresholdSq = SudConfig.devDummyMode ? 16.0 : 324.0;
+            double distSq = ent.getBoundingBox().distanceToSqr(target.getBoundingBox());
+            double hitThresholdSq = SudConfig.devDummyMode ? 4.0 : 25.0;
             if (distSq < bone.closestDistSq) {
                 bone.closestDistSq = distSq;
                 if (distSq <= hitThresholdSq) {
@@ -444,8 +581,6 @@ public final class RendTracker {
                 if (Math.abs(now - bone.impactTimeMs) <= IMPACT_MATCH_WINDOW_MS) {
                     matchedBones.add(bone);
                 }
-            } else if (age <= 1400L) {
-                matchedBones.add(bone);
             }
         }
 
@@ -467,6 +602,7 @@ public final class RendTracker {
             String label = String.join(" / ", new LinkedHashSet<>(owners));
             String row = label + ": " + dmgText + " (" + getElapsedFormatted() + ")";
             addBounded(backboneRows, row, 5);
+            lastBackboneDamageMs = now;
             debug("Backbone -> " + row);
             matchedBones.forEach(bone -> bone.matched = true);
             activeBones.removeAll(matchedBones);
@@ -496,6 +632,17 @@ public final class RendTracker {
             long age = now - bone.throwTimeMs;
             if (age < 0L || age > MAX_BONE_FLIGHT_MS) continue;
             if (bone.impactTimeMs < 0L || Math.abs(now - bone.impactTimeMs) <= IMPACT_MATCH_WINDOW_MS) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasRecentBackboneImpact(long now) {
+        for (TrackedBone bone : activeBones) {
+            if (bone.impactTimeMs > 0L
+                    && now - bone.impactTimeMs >= 0L
+                    && now - bone.impactTimeMs <= BACKBONE_PULL_EXCLUSION_MS) {
                 return true;
             }
         }
@@ -619,7 +766,7 @@ public final class RendTracker {
             ClientLevel level,
             long now
     ) {
-        if (stand.distanceToSqr(target) > ICE_SPRAY_ENTITY_HIT_DISTANCE_SQ) return false;
+        double distanceSq = stand.getBoundingBox().distanceToSqr(target.getBoundingBox());
         Iterator<IceSprayCandidate> candidates = pendingIceSprays.iterator();
         while (candidates.hasNext()) {
             IceSprayCandidate candidate = candidates.next();
@@ -629,9 +776,13 @@ public final class RendTracker {
                     || age > ICE_SPRAY_CONFIRM_WINDOW_MS) {
                 continue;
             }
-            recordIceSpray(level, candidate, now, "ice entity near target");
-            candidates.remove();
-            return true;
+            if (distanceSq <= ICE_SPRAY_ENTITY_HITBOX_MARGIN * ICE_SPRAY_ENTITY_HITBOX_MARGIN) {
+                recordIceSpray(level, candidate, now, "ice entity within target hitbox");
+                candidates.remove();
+                return true;
+            }
+            candidate.noteNearMiss("ice entity was " + formatDistance(Math.sqrt(distanceSq))
+                    + " blocks from the target hitbox");
         }
         return false;
     }
@@ -642,21 +793,80 @@ public final class RendTracker {
             IceSprayCandidate candidate = candidates.next();
             long age = now - candidate.timeMs();
             if (target != null && target.getId() != candidate.targetId()) {
-                debug("Ice Spray candidate rejected: target changed before landing confirmation.");
-                candidates.remove();
-                continue;
-            }
-            if (target != null && hasIceSprayStatusEvidence(candidate.initialStatus(), target)) {
-                recordIceSpray(level, candidate, now, "target freeze/slowness state");
+                debug("Ice Spray candidate rejected: target changed from entity " + candidate.targetId()
+                        + " before landing confirmation.");
                 candidates.remove();
                 continue;
             }
             if (age > ICE_SPRAY_CONFIRM_WINDOW_MS) {
-                debug("Ice Spray candidate rejected: no target status or hitbox evidence within "
-                        + ICE_SPRAY_CONFIRM_WINDOW_MS + " ms.");
+                String details = candidate.lastNearMiss == null
+                        ? "target health/freeze state was unchanged and no near-target freeze particle or ice entity was observed"
+                        : candidate.lastNearMiss;
+                debug("Ice Spray candidate rejected after " + age + " ms: no landing evidence; "
+                        + details + ".");
                 candidates.remove();
+                continue;
+            }
+            if (target != null) {
+                if (hasIceSprayStatusEvidence(candidate.initialStatus(), target)) {
+                    recordIceSpray(level, candidate, now, "target freeze/slowness state changed");
+                    candidates.remove();
+                    continue;
+                }
+                if (candidate.initialHealth() - target.getHealth() > 0.001f) {
+                    recordIceSpray(level, candidate, now, "Kuudra HP decrease of "
+                            + formatDistance(candidate.initialHealth() - target.getHealth()));
+                    candidates.remove();
+                    continue;
+                }
+                if (candidate.lastNearMiss == null) {
+                    candidate.noteNearMiss("target health and freeze/slowness state did not change");
+                }
             }
         }
+    }
+
+    private static boolean isIceSprayParticle(ParticleOptions particle) {
+        ParticleType<?> type = particle.getType();
+        if (type == ParticleTypes.SNOWFLAKE || type == ParticleTypes.ITEM_SNOWBALL) return true;
+        if (particle instanceof BlockParticleOption blockParticle) {
+            return blockParticle.getState().is(Blocks.ICE)
+                    || blockParticle.getState().is(Blocks.PACKED_ICE)
+                    || blockParticle.getState().is(Blocks.BLUE_ICE);
+        }
+        if (particle instanceof ItemParticleOption itemParticle) {
+            var item = itemParticle.getItem().item().value();
+            return item == Items.ICE || item == Items.PACKED_ICE || item == Items.SNOWBALL;
+        }
+        return particle instanceof ColorParticleOption colorParticle
+                && type == ParticleTypes.ENTITY_EFFECT
+                && colorParticle.getBlue() > 0.5f
+                && colorParticle.getBlue() > colorParticle.getRed() * 1.15f;
+    }
+
+    private static double distanceToBoxSq(AABB box, double x, double y, double z) {
+        return box.distanceToSqr(new Vec3(x, y, z));
+    }
+
+    private static void markRendCue(LivingEntity target, long now, String source) {
+        lastRendCueMs = now;
+        lastRendCueTargetId = target.getId();
+        debug("Rend pull cue detected for target " + target.getId() + " from " + source + ".");
+    }
+
+    private static boolean hasRecentRendCue(int targetId, long now) {
+        return targetId == lastRendCueTargetId
+                && now - lastRendCueMs >= 0L
+                && now - lastRendCueMs <= REND_PULL_CUE_WINDOW_MS;
+    }
+
+    private static boolean isRendPullSound(String soundId) {
+        String normalized = soundId.toLowerCase(Locale.ROOT);
+        return normalized.contains("rend") || normalized.contains("pull");
+    }
+
+    private static String formatDistance(double distance) {
+        return String.format(Locale.US, "%.1f", distance);
     }
 
     private static boolean hasIceSprayStatusEvidence(IceSprayStatus before, LivingEntity target) {
