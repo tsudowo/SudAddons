@@ -51,7 +51,8 @@ public final class ReleaseUpdateChecker {
             "objects.githubusercontent.com"
     );
     private static final long MAX_ASSET_BYTES = 100L * 1024L * 1024L;
-    private static final AtomicBoolean CHECK_STARTED = new AtomicBoolean();
+    private static final AtomicBoolean AUTO_CHECK_STARTED = new AtomicBoolean();
+    private static final AtomicBoolean CHECK_IN_PROGRESS = new AtomicBoolean();
     private static final AtomicReference<String> PENDING_NOTICE = new AtomicReference<>();
     private static final AtomicReference<Path> STAGED_JAR = new AtomicReference<>();
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(task -> {
@@ -67,8 +68,24 @@ public final class ReleaseUpdateChecker {
     private ReleaseUpdateChecker() {}
 
     public static void checkForUpdates() {
-        if (!SudConfig.autoUpdateFromReleases || !CHECK_STARTED.compareAndSet(false, true)) return;
-        EXECUTOR.execute(ReleaseUpdateChecker::runCheck);
+        if (!SudConfig.autoUpdateFromReleases || !AUTO_CHECK_STARTED.compareAndSet(false, true)) return;
+        startCheck(false);
+    }
+
+    public static boolean checkForUpdatesManually() {
+        return startCheck(true);
+    }
+
+    private static boolean startCheck(boolean manual) {
+        if (!CHECK_IN_PROGRESS.compareAndSet(false, true)) return false;
+        EXECUTOR.execute(() -> {
+            try {
+                runCheck(manual);
+            } finally {
+                CHECK_IN_PROGRESS.set(false);
+            }
+        });
+        return true;
     }
 
     public static void showPendingNotice(Minecraft minecraft) {
@@ -152,9 +169,9 @@ public final class ReleaseUpdateChecker {
         }
     }
 
-    private static void runCheck() {
+    private static void runCheck(boolean manual) {
         try {
-            checkForRelease();
+            checkForRelease(manual);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             queueNotice("§c[SudAddons] GitHub release check was interrupted.");
@@ -164,7 +181,7 @@ public final class ReleaseUpdateChecker {
         }
     }
 
-    private static void checkForRelease() throws IOException, InterruptedException {
+    private static void checkForRelease(boolean manual) throws IOException, InterruptedException {
         String owner = validateRepositoryPart(SudConfig.githubRepoOwner, "owner");
         String repository = validateRepositoryPart(SudConfig.githubRepoName, "name");
         String token = SudConfig.githubToken == null ? "" : SudConfig.githubToken.trim();
@@ -198,7 +215,13 @@ public final class ReleaseUpdateChecker {
         if (latest == null || current == null) {
             throw new IOException("Could not compare the release tag with the installed mod version.");
         }
-        if (latest.compareTo(current) <= 0) return;
+        if (latest.compareTo(current) <= 0) {
+            if (manual) {
+                queueNotice("§a[SudAddons] You are already running the latest release (v"
+                        + currentVersion + ").");
+            }
+            return;
+        }
 
         Asset asset = findJarAsset(release);
         if (asset == null) {

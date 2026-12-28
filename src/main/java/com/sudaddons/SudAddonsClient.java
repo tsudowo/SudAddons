@@ -90,6 +90,13 @@ public class SudAddonsClient implements ClientModInitializer {
                         ctx.getSource().sendFeedback(Component.literal("§6SudAddons§7: Tracker stopped and cleared."));
                         return 1;
                     }))
+                    .then(ClientCommands.literal("update").executes(ctx -> {
+                        boolean started = ReleaseUpdateChecker.checkForUpdatesManually();
+                        ctx.getSource().sendFeedback(Component.literal(started
+                                ? "§6SudAddons§7: Checking GitHub for updates..."
+                                : "§6SudAddons§7: An update check is already in progress."));
+                        return started ? 1 : 0;
+                    }))
                     .then(ClientCommands.literal("hud").executes(ctx -> {
                         openHudEditorNextTick = true;
                         return 1;
