@@ -32,6 +32,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -167,6 +168,10 @@ public final class RendTracker {
 
     private record BoneHitClassification(String classification, String reason) {}
     private record DamageStyle(String style, String rawStyle, boolean critStyled) {}
+    private record ThrowAnchoredBackboneMatch(
+            List<DamageHologramCandidate> boneHits,
+            double ratio
+    ) {}
     private record RetroBackboneMatch(
             DamageHologramCandidate outgoing,
             DamageHologramCandidate returnHit,
@@ -198,6 +203,9 @@ public final class RendTracker {
     private static final long BONE_PAIR_MIN_GAP_MS = 500L;
     private static final double BONE_PAIR_MIN_RATIO = 1.85;
     private static final double BONE_PAIR_MAX_RATIO = 2.15;
+    private static final long BONE_THROW_ANCHOR_DEBOUNCE_MS = 500L;
+    private static final long THROW_ANCHORED_BACKBONE_MIN_MS = 1000L;
+    private static final long THROW_ANCHORED_BACKBONE_MAX_MS = 2000L;
     private static final long TICK_JITTER_PADDING_MS = 100L;
     private static final long MAX_PING_PADDING_MS = 500L;
     private static final int MAX_DAMAGE_HOLOGRAM_CANDIDATES = 64;
@@ -207,6 +215,7 @@ public final class RendTracker {
     private static final double ICE_SPRAY_PARTICLE_HITBOX_MARGIN = 3.0;
     private static final double ICE_SPRAY_VISUAL_ABOVE_TARGET_MAX = 3.0;
     private static final long REND_PULL_CUE_WINDOW_MS = 900L;
+    private static final long REND_PULL_HOLOGRAM_LOOKBACK_MS = 700L;
     private static final long BACKBONE_PULL_EXCLUSION_MS = 1000L;
     private static final long RECENT_HELD_WINDOW_MS = 550L;
     private static final int MAX_PENDING_ICE_SPRAYS = 8;
@@ -510,7 +519,7 @@ public final class RendTracker {
                         target.getBoundingBox(), packet.getX(), packet.getY(), packet.getZ()
                 );
                 if (distanceSq <= 400.0) {
-                    markRendCue(target, System.currentTimeMillis(), "sound " + soundId);
+                    markRendCue(mc.level, target, System.currentTimeMillis(), "sound " + soundId);
                 } else {
                     debug("Rend sound cue ignored: it was " + formatDistance(Math.sqrt(distanceSq))
                             + " blocks from the target hitbox.");
@@ -635,7 +644,7 @@ public final class RendTracker {
         if (target != null
                 && target.getId() == lastTargetId
                 && target.getArrowCount() < lastTargetArrowCount) {
-            markRendCue(target, now, "target arrow count decreased by "
+            markRendCue(level, target, now, "target arrow count decreased by "
                     + (lastTargetArrowCount - target.getArrowCount()));
         }
 
@@ -837,19 +846,28 @@ public final class RendTracker {
             previousSwingState.put(name, swinging);
             boolean boneSwing = boneHeld && swinging && !wasSwinging;
             if (switchedToBone || (usingBone && !wasUsingBone) || boneSwing) {
-                recordBoneThrowEpoch(name, now, switchedToBone
+                boneThrowCue |= recordBoneThrowEpoch(name, now, switchedToBone
                         ? "Bonemerang item swap"
                         : usingBone && !wasUsingBone ? "Bonemerang use" : "Bonemerang swing");
-                boneThrowCue = true;
             }
         }
         return boneThrowCue;
     }
 
-    private static void recordBoneThrowEpoch(String owner, long now, String source) {
+    private static boolean recordBoneThrowEpoch(String owner, long now, String source) {
+        Long previousThrowMs = recentBoneThrowEpochs.get(owner);
+        if ("Bonemerang item swap".equals(source)
+                && previousThrowMs != null
+                && now >= previousThrowMs
+                && now - previousThrowMs < BONE_THROW_ANCHOR_DEBOUNCE_MS) {
+            debug("Bonemerang throw anchor ignored for " + owner + ": redundant " + source
+                    + " within " + (now - previousThrowMs) + " ms of the active anchor.");
+            return false;
+        }
         recentBoneThrowEpochs.put(owner, now);
         debug("Bonemerang throw anchor recorded for " + owner + ": boneThrowEpochMs="
                 + now + " from " + source + ".");
+        return true;
     }
 
     private static void updateActiveBones(ClientLevel level, LivingEntity target, long now) {
@@ -980,15 +998,19 @@ public final class RendTracker {
         double damage = event.damage;
 
         if (!event.critStyled) {
-            recentDamageHolograms.remove(event);
-            recordPull(level, target, damage, now, "non-crit damage hologram", event.entityId);
             if (hasRecentRendCue(targetId, now)) {
+                recordPull(level, target, damage, now, "Rend cue + non-crit damage hologram",
+                        event.entityId);
                 consumeRendCue(targetId, now);
+                lastPullHologramMs = now;
+                lastPullHologramTargetId = targetId;
+                debugDamageClassification(event, "pull",
+                        "recent Rend cue matched a non-crit hologram; excluded from Backbone classification");
+            } else {
+                retainDamageHologramCandidate(event);
+                debugDamageClassification(event, "rejected",
+                        "non-crit hologram retained briefly for a possible subsequent Rend cue");
             }
-            lastPullHologramMs = now;
-            lastPullHologramTargetId = targetId;
-            debugDamageClassification(event, "pull",
-                    "non-crit/gray hologram style is Rend Pull evidence; excluded from Backbone classification");
             return true;
         }
 
@@ -1021,6 +1043,34 @@ public final class RendTracker {
                             + ", owners=" + String.join(" / ", owners)
                             + ", timing=" + String.join("; ", chainTiming),
                     "forward");
+            return true;
+        }
+
+        ThrowAnchoredBackboneMatch throwAnchoredMatch =
+                findThrowAnchoredBackboneMatch(event, targetId);
+        if (throwAnchoredMatch != null) {
+            for (DamageHologramCandidate boneHit : throwAnchoredMatch.boneHits()) {
+                resolvedBoneChainEntityIds.add(boneHit.entityId);
+                consumeBoneDamageEntity(boneHit.entityId, now);
+            }
+            List<String> owners = throwAnchoredMatch.boneHits().stream()
+                    .map(hit -> hit.owner)
+                    .distinct()
+                    .toList();
+            String timing = "dtFromThrowMs=" + event.dtFromThrowMs()
+                    + ", dtFromPrevHitMs=" + event.dtFromPrevHitMs
+                    + ", referenceRatio=" + formatDistance(throwAnchoredMatch.ratio())
+                    + ", referenceHits=" + throwAnchoredMatch.boneHits().stream()
+                        .map(hit -> hit.entityId + ":" + formatCompact(hit.damage))
+                        .toList();
+            for (int i = 0; i < throwAnchoredMatch.boneHits().size(); i++) {
+                DamageHologramCandidate boneHit = throwAnchoredMatch.boneHits().get(i);
+                debugDamageClassification(boneHit, i == 0 ? "ignored-bone-out" : "ignored-bone-return",
+                        "matched the throw-anchored Backbone fallback; " + timing);
+            }
+            recordBackboneEntity(event, owners, now,
+                    "throw-anchored timing corridor matched preceding Bonemerang damage; " + timing,
+                    "throw-anchored");
             return true;
         }
 
@@ -1113,10 +1163,7 @@ public final class RendTracker {
             return false;
         }
 
-        recentDamageHolograms.addLast(event);
-        while (recentDamageHolograms.size() > MAX_DAMAGE_HOLOGRAM_CANDIDATES) {
-            recentDamageHolograms.removeFirst();
-        }
+        retainDamageHologramCandidate(event);
 
         if (hasRecentRendCue(target.getId(), now)) {
             recentDamageHolograms.remove(event);
@@ -1142,6 +1189,90 @@ public final class RendTracker {
             long dtFromThrowMs,
             long paddingMs
     ) {}
+
+    private static void retainDamageHologramCandidate(DamageHologramCandidate event) {
+        recentDamageHolograms.removeIf(candidate -> candidate.entityId == event.entityId);
+        recentDamageHolograms.addLast(event);
+        while (recentDamageHolograms.size() > MAX_DAMAGE_HOLOGRAM_CANDIDATES) {
+            recentDamageHolograms.removeFirst();
+        }
+    }
+
+    private static ThrowAnchoredBackboneMatch findThrowAnchoredBackboneMatch(
+            DamageHologramCandidate event,
+            int targetId
+    ) {
+        long throwEpochMs = event.boneThrowEpochMs;
+        long dtFromThrowMs = event.dtFromThrowMs();
+        long padding = getTimingPaddingMs();
+        if (throwEpochMs <= 0L
+                || timingCorridorScore(
+                        dtFromThrowMs,
+                        THROW_ANCHORED_BACKBONE_MIN_MS,
+                        THROW_ANCHORED_BACKBONE_MAX_MS,
+                        padding
+                ) <= 0.0) {
+            return null;
+        }
+
+        long earliestBoneHitMs = throwEpochMs - padding;
+        long latestBoneHitMs = event.timeMs - BONE_PAIR_MIN_GAP_MS;
+        List<DamageHologramCandidate> priorHits = recentDamageHistory.stream()
+                .filter(candidate -> candidate != event
+                        && candidate.targetId == targetId
+                        && candidate.owner.equals(event.owner)
+                        && candidate.critStyled
+                        && candidate.timeMs >= earliestBoneHitMs
+                        && candidate.timeMs <= latestBoneHitMs
+                        && candidate.timeMs < event.timeMs
+                        && !resolvedBackboneEntityIds.contains(candidate.entityId))
+                .toList();
+
+        double minimumRatio = Math.max(2.0, SudConfig.backboneFinalDamageRatio);
+        DamageHologramCandidate knownBoneHit = priorHits.stream()
+                .filter(candidate -> consumedBoneDamageEntityIds.contains(candidate.entityId)
+                        || resolvedBoneChainEntityIds.contains(candidate.entityId))
+                .filter(candidate -> event.damage / candidate.damage >= minimumRatio)
+                .max(Comparator.comparingDouble(candidate -> candidate.damage))
+                .orElse(null);
+        if (knownBoneHit != null) {
+            return new ThrowAnchoredBackboneMatch(
+                    List.of(knownBoneHit), event.damage / knownBoneHit.damage
+            );
+        }
+
+        ThrowAnchoredBackboneMatch best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (DamageHologramCandidate returnHit : priorHits) {
+            for (DamageHologramCandidate outgoing : priorHits) {
+                if (outgoing.timeMs >= returnHit.timeMs || outgoing.damage <= 0.0
+                        || returnHit.damage <= 0.0) {
+                    continue;
+                }
+                long pairGapMs = returnHit.timeMs - outgoing.timeMs;
+                double pairTimingScore = timingCorridorScore(
+                        pairGapMs, BONE_PAIR_MIN_GAP_MS, BONE_RETURN_WINDOW_MS, padding
+                );
+                double pairRatio = returnHit.damage / outgoing.damage;
+                double finalRatio = event.damage / returnHit.damage;
+                if (pairTimingScore <= 0.0
+                        || pairRatio < BONE_PAIR_MIN_RATIO
+                        || pairRatio > BONE_PAIR_MAX_RATIO
+                        || finalRatio < minimumRatio) {
+                    continue;
+                }
+                double score = pairTimingScore
+                        - Math.abs(pairRatio - 2.0) / (BONE_PAIR_MAX_RATIO - 2.0);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = new ThrowAnchoredBackboneMatch(
+                            List.of(outgoing, returnHit), finalRatio
+                    );
+                }
+            }
+        }
+        return best;
+    }
 
     private static DamagePairMatch matchRollingBonePair(DamageHologramCandidate event) {
         DamagePairMatch best = null;
@@ -1869,12 +2000,59 @@ public final class RendTracker {
         return box.distanceToSqr(new Vec3(x, y, z));
     }
 
-    private static void markRendCue(LivingEntity target, long now, String source) {
+    private static void markRendCue(
+            ClientLevel level,
+            LivingEntity target,
+            long now,
+            String source
+    ) {
         lastRendCueMs = now;
         lastRendCueTargetId = target.getId();
         lastRendCueUsedMs = 0L;
         debug("Rend pull cue detected for target " + target.getId() + " from " + source + ".");
         resolveRecentBackboneRetroactively(target.getId(), now, "Pull cue: " + source);
+        recordRecentNonCritPull(level, target, now, source);
+    }
+
+    private static void recordRecentNonCritPull(
+            ClientLevel level,
+            LivingEntity target,
+            long now,
+            String cueSource
+    ) {
+        DamageHologramCandidate match = null;
+        Iterator<DamageHologramCandidate> candidates = recentDamageHolograms.descendingIterator();
+        while (candidates.hasNext()) {
+            DamageHologramCandidate candidate = candidates.next();
+            long ageMs = now - candidate.timeMs;
+            if (ageMs < 0L || ageMs > REND_PULL_HOLOGRAM_LOOKBACK_MS) continue;
+            if (candidate.targetId != target.getId()
+                    || !candidate.style.equals("non-crit")
+                    || candidate.critStyled
+                    || consumedBoneDamageEntityIds.contains(candidate.entityId)
+                    || resolvedBackboneEntityIds.contains(candidate.entityId)
+                    || resolvedBoneChainEntityIds.contains(candidate.entityId)) {
+                continue;
+            }
+            match = candidate;
+            break;
+        }
+        if (match == null) {
+            debug("Rend pull cue had no unconsumed non-crit damage hologram within "
+                    + REND_PULL_HOLOGRAM_LOOKBACK_MS + " ms; crit/overload holograms were not considered.");
+            return;
+        }
+
+        recentDamageHolograms.remove(match);
+        recordPull(level, target, match.damage, now,
+                "Rend cue + preceding non-crit damage hologram (" + cueSource + ")",
+                match.entityId);
+        consumeRendCue(target.getId(), now);
+        lastPullHologramMs = now;
+        lastPullHologramTargetId = target.getId();
+        debugDamageClassification(match, "pull",
+                "non-crit hologram matched the subsequent Rend cue within "
+                        + REND_PULL_HOLOGRAM_LOOKBACK_MS + " ms");
     }
 
     private static boolean hasRecentRendCue(int targetId, long now) {
