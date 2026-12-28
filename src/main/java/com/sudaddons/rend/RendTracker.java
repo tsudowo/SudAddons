@@ -75,6 +75,9 @@ public final class RendTracker {
         final long timeMs;
         long boneThrowEpochMs;
         final long dtFromPrevHitMs;
+        final String style;
+        final String rawStyle;
+        final boolean critStyled;
 
         DamageHologramCandidate(
                 int entityId,
@@ -98,6 +101,10 @@ public final class RendTracker {
             this.timeMs = timeMs;
             this.boneThrowEpochMs = boneThrowEpochMs;
             this.dtFromPrevHitMs = dtFromPrevHitMs;
+            DamageStyle damageStyle = classifyDamageStyle(rawText);
+            this.style = damageStyle.style();
+            this.rawStyle = damageStyle.rawStyle();
+            this.critStyled = damageStyle.critStyled();
         }
 
         long dtFromThrowMs() {
@@ -159,6 +166,7 @@ public final class RendTracker {
     }
 
     private record BoneHitClassification(String classification, String reason) {}
+    private record DamageStyle(String style, String rawStyle, boolean critStyled) {}
     private record RetroBackboneMatch(
             DamageHologramCandidate outgoing,
             DamageHologramCandidate returnHit,
@@ -172,6 +180,7 @@ public final class RendTracker {
     private static final Pattern DAMAGE_PATTERN = Pattern.compile(
             "^[^A-Za-z0-9]*([0-9][0-9,]*(?:\\.[0-9]+)?\\s*[kKmMbB]?)[^A-Za-z0-9]*$"
     );
+    private static final Pattern FORMAT_STYLE_PATTERN = Pattern.compile("§([0-9a-fk-or])", Pattern.CASE_INSENSITIVE);
 
     private static final long MIN_BONE_FLIGHT_MS = 120L;
     private static final long MAX_BONE_FLIGHT_MS = 1800L;
@@ -970,6 +979,19 @@ public final class RendTracker {
         long now = event.timeMs;
         double damage = event.damage;
 
+        if (!event.critStyled) {
+            recentDamageHolograms.remove(event);
+            recordPull(level, target, damage, now, "non-crit damage hologram", event.entityId);
+            if (hasRecentRendCue(targetId, now)) {
+                consumeRendCue(targetId, now);
+            }
+            lastPullHologramMs = now;
+            lastPullHologramTargetId = targetId;
+            debugDamageClassification(event, "pull",
+                    "non-crit/gray hologram style is Rend Pull evidence; excluded from Backbone classification");
+            return true;
+        }
+
         if (consumedBoneDamageEntityIds.contains(event.entityId)) return true;
 
         List<BoneSequence> completedChains = findBackboneFinalChains(event, targetId);
@@ -1396,7 +1418,8 @@ public final class RendTracker {
 
         for (int backboneIndex = events.size() - 1; backboneIndex >= 0; backboneIndex--) {
             DamageHologramCandidate backbone = events.get(backboneIndex);
-            if (backbone.targetId != targetId
+            if (!backbone.critStyled
+                    || backbone.targetId != targetId
                     || now - backbone.timeMs > DAMAGE_HOLOGRAM_HISTORY_MS
                     || resolvedBackboneEntityIds.contains(backbone.entityId)
                     || resolvedBoneChainEntityIds.contains(backbone.entityId)) {
@@ -1405,7 +1428,8 @@ public final class RendTracker {
 
             for (int returnIndex = backboneIndex - 1; returnIndex >= 0; returnIndex--) {
                 DamageHologramCandidate returnHit = events.get(returnIndex);
-                if (returnHit.targetId != targetId
+                if (!returnHit.critStyled
+                        || returnHit.targetId != targetId
                         || returnHit.timeMs >= backbone.timeMs
                         || resolvedBoneChainEntityIds.contains(returnHit.entityId)) {
                     continue;
@@ -1433,7 +1457,8 @@ public final class RendTracker {
 
                 for (int outgoingIndex = returnIndex - 1; outgoingIndex >= 0; outgoingIndex--) {
                     DamageHologramCandidate outgoing = events.get(outgoingIndex);
-                    if (outgoing.targetId != targetId
+                    if (!outgoing.critStyled
+                            || outgoing.targetId != targetId
                             || !outgoing.owner.equals(returnHit.owner)
                             || outgoing.timeMs >= returnHit.timeMs
                             || resolvedBoneChainEntityIds.contains(outgoing.entityId)) {
@@ -1935,12 +1960,15 @@ public final class RendTracker {
             long dtFromThrowMs,
             long dtFromPrevHitMs
     ) {
+        DamageStyle damageStyle = classifyDamageStyle(rawText);
         String damageText = Double.isFinite(damage) ? Double.toString(damage) : "unparsed";
         debug("Damage hologram entity=" + entityId
                 + " damage=" + damageText
                 + " dtFromThrowMs=" + dtFromThrowMs
                 + " dtFromPrevHitMs=" + dtFromPrevHitMs
                 + " mode=" + (SudConfig.devDummyMode ? "dummy" : "live")
+                + " style=" + damageStyle.style()
+                + " rawStyle=\"" + escapeDebugText(damageStyle.rawStyle()) + "\""
                 + " classification=" + classification
                 + " reason=\"" + escapeDebugText(reason) + "\""
                 + " raw=\"" + escapeDebugText(rawText) + "\""
@@ -2122,6 +2150,58 @@ public final class RendTracker {
             if (Character.isDigit(s.charAt(i))) return true;
         }
         return false;
+    }
+
+    private static DamageStyle classifyDamageStyle(String rawText) {
+        String raw = rawText == null ? "" : rawText;
+        Matcher styleMatcher = FORMAT_STYLE_PATTERN.matcher(raw);
+        List<String> colorCodes = new ArrayList<>();
+        boolean gray = false;
+        boolean coloredCrit = false;
+        while (styleMatcher.find()) {
+            String code = styleMatcher.group(1).toLowerCase(Locale.ROOT);
+            colorCodes.add("§" + code);
+            gray |= code.equals("7") || code.equals("8");
+            coloredCrit |= code.equals("6") || code.equals("e")
+                    || code.equals("c") || code.equals("d");
+        }
+
+        String plain = stripFormatting(raw);
+        String upperPlain = plain.toUpperCase(Locale.ROOT);
+        LinkedHashSet<String> markers = new LinkedHashSet<>();
+        for (int i = 0; i < plain.length(); i++) {
+            char marker = plain.charAt(i);
+            if ("✧✦✯✪✵✷★☆❤⚡".indexOf(marker) >= 0) {
+                markers.add(String.valueOf(marker));
+            }
+        }
+        boolean overloadMarker = upperPlain.contains("OVERLOAD")
+                || markers.contains("✯")
+                || markers.contains("✪")
+                || markers.contains("✵")
+                || markers.contains("✷");
+        boolean critMarker = markers.stream().anyMatch(marker ->
+                "✧✦★☆❤⚡".contains(marker));
+
+        String style;
+        boolean critStyled;
+        if (gray) {
+            style = "non-crit";
+            critStyled = false;
+        } else if (overloadMarker) {
+            style = "overload";
+            critStyled = true;
+        } else if (critMarker || coloredCrit) {
+            style = "crit";
+            critStyled = true;
+        } else {
+            style = "non-crit";
+            critStyled = false;
+        }
+
+        String rawStyle = "codes=" + (colorCodes.isEmpty() ? "none" : String.join(",", colorCodes))
+                + ";markers=" + (markers.isEmpty() ? "none" : String.join("", markers));
+        return new DamageStyle(style, rawStyle, critStyled);
     }
 
     private static String formatCompact(double value) {
