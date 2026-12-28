@@ -58,8 +58,10 @@ public final class RendTracker {
         }
     }
 
-    private static final Pattern DAMAGE_PATTERN =
-            Pattern.compile("^[✧★❤⚡]?\\s*([\\d,]+(?:\\.\\d+)?[kKmMbB]?)\\s*[✧★❤⚡]?$");
+    private static final Pattern DAMAGE_PATTERN = Pattern.compile(
+            "^\\s*[✧✦★☆✪✯✵✷❤⚡\\s]*([0-9][0-9,]*(?:\\.[0-9]+)?\\s*[kKmMbB]?)"
+                    + "\\s*[✧✦★☆✪✯✵✷❤⚡\\s]*$"
+    );
 
     private static final long MIN_BONE_FLIGHT_MS = 120L;
     private static final long MAX_BONE_FLIGHT_MS = 1800L;
@@ -452,11 +454,13 @@ public final class RendTracker {
             }
 
             if (!stand.hasCustomName() || stand.getCustomName() == null) continue;
-            String raw = stripFormatting(stand.getCustomName().getString()).trim();
-            Matcher matcher = DAMAGE_PATTERN.matcher(raw);
-            if (!matcher.matches() || !containsDigit(raw)) {
-                if (containsDigit(raw)) {
-                    debugSkipOnce(entityId, "Backbone candidate skipped: hologram text did not match damage format.");
+            String rawText = stand.getCustomName().getString();
+            String plainText = stripFormatting(rawText);
+            Matcher matcher = DAMAGE_PATTERN.matcher(plainText);
+            if (!matcher.matches() || !containsDigit(plainText)) {
+                if (containsDigit(plainText)) {
+                    debugSkipOnce(entityId, "Backbone candidate skipped: hologram text did not match damage format; raw=\""
+                            + escapeDebugText(rawText) + "\", plain=\"" + escapeDebugText(plainText) + "\".");
                 }
                 continue;
             }
@@ -732,7 +736,8 @@ public final class RendTracker {
     }
 
     private static double parseDamageValue(String value) {
-        String normalized = stripFormatting(value).replace(",", "").trim().toLowerCase(Locale.ROOT);
+        String normalized = stripFormatting(value).replace(",", "").replaceAll("\\s+", "").trim()
+                .toLowerCase(Locale.ROOT);
         if (normalized.isEmpty()) return Double.NaN;
         double multiplier = 1.0;
         char suffix = normalized.charAt(normalized.length() - 1);
@@ -1030,6 +1035,13 @@ public final class RendTracker {
 
     private static String stripFormatting(String input) {
         return input == null ? "" : input.replaceAll("§.", "");
+    }
+
+    private static String escapeDebugText(String input) {
+        return input.replace("§", "\\u00A7")
+                .replace("\r", "\\r")
+                .replace("\n", "\\n")
+                .replace("\t", "\\t");
     }
 
     private static boolean containsDigit(String s) {
