@@ -10,6 +10,7 @@ import com.sudaddons.updater.ReleaseUpdateChecker;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
@@ -25,6 +26,8 @@ public class SudAddonsClient implements ClientModInitializer {
     public void onInitializeClient() {
         SudConfig.load();
         ReleaseUpdateChecker.checkForUpdates();
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client ->
+                ReleaseUpdateChecker.applyStagedUpdateOnClose());
 
         HudElementRegistry.attachElementAfter(
                 VanillaHudElements.HOTBAR,

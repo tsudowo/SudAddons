@@ -2,6 +2,7 @@ package com.sudaddons.hud;
 
 import com.sudaddons.config.SudConfig;
 import com.sudaddons.rend.RendTracker;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -45,6 +46,11 @@ public class SudConfigScreen extends Screen {
                 SudConfig.devDummyMode ? 0xDDB879F7 : 0xDDE5AD4B);
         graphics.text(this.font, "§6§lSUDADDONS", panelX + 13, panelY + 8, 0xFFFFFFFF, true);
         graphics.text(this.font, "§8REND TRACKER SETTINGS", panelX + 14, panelY + 20, 0xFFFFFFFF, true);
+        String version = "v" + FabricLoader.getInstance().getModContainer("sudaddons")
+                .map(container -> container.getMetadata().getVersion().getFriendlyString())
+                .orElse("unknown");
+        graphics.text(this.font, version, panelX + panelWidth - this.font.width(version) - 13,
+                panelY + 8, 0xFF9AA7B8);
         graphics.fill(panelX + 12, panelY + 34, panelX + panelWidth - 10, panelY + 35, 0x553B4758);
 
         drawToggleRow(graphics, mouseX, mouseY, 0, "REND HELPER", SudConfig.rendHelperEnabled);

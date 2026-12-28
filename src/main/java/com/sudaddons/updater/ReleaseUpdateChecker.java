@@ -53,6 +53,7 @@ public final class ReleaseUpdateChecker {
     private static final long MAX_ASSET_BYTES = 100L * 1024L * 1024L;
     private static final AtomicBoolean CHECK_STARTED = new AtomicBoolean();
     private static final AtomicReference<String> PENDING_NOTICE = new AtomicReference<>();
+    private static final AtomicReference<Path> STAGED_JAR = new AtomicReference<>();
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "SudAddons-Release-Checker");
         thread.setDaemon(true);
@@ -75,6 +76,80 @@ public final class ReleaseUpdateChecker {
         String notice = PENDING_NOTICE.getAndSet(null);
         if (notice != null) {
             minecraft.player.sendSystemMessage(Component.literal(notice));
+        }
+    }
+
+    public static void applyStagedUpdateOnClose() {
+        Path stagedJar = STAGED_JAR.getAndSet(null);
+        if (stagedJar == null) return;
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+            LOGGER.info("Skipping staged update application because automatic replacement is supported on Windows only.");
+            return;
+        }
+
+        Path script = null;
+        try {
+            Path updatesDirectory = FabricLoader.getInstance().getConfigDir()
+                    .resolve("sudaddons")
+                    .resolve("updates")
+                    .toRealPath();
+            stagedJar = stagedJar.toRealPath();
+            if (!stagedJar.getParent().equals(updatesDirectory) || Files.size(stagedJar) <= 0) {
+                throw new IOException("The staged update is missing or outside the SudAddons updates directory.");
+            }
+
+            String stagedVersion = readModJarVersion(stagedJar);
+            String currentVersion = readCurrentModVersion();
+            ParsedVersion staged = parseVersion(stagedVersion);
+            ParsedVersion current = parseVersion(currentVersion);
+            if (staged == null || current == null || staged.compareTo(current) <= 0) {
+                LOGGER.info("Skipping staged SudAddons update because it is not newer than the installed version.");
+                return;
+            }
+
+            Path currentJar = findRunningModJar();
+            if (currentJar == null) return;
+            Path modsDirectory = currentJar.getParent();
+            String stagedName = stagedJar.getFileName().toString();
+            Path destination = modsDirectory.resolve(stagedName);
+            if (Files.exists(destination) && !destination.equals(currentJar)) {
+                throw new IOException("Refusing to overwrite an existing SudAddons JAR in the mods directory.");
+            }
+
+            Path latestLog = FabricLoader.getInstance().getGameDir().resolve("logs").resolve("latest.log");
+            Files.createDirectories(updatesDirectory);
+            script = Files.createTempFile(updatesDirectory, "apply-sudaddons-", ".ps1");
+            String scriptContents = createApplyScript(
+                    stagedJar, currentJar, destination, latestLog, ProcessHandle.current().pid()
+            );
+            Files.write(script, ("\uFEFF" + scriptContents).getBytes(StandardCharsets.UTF_8));
+
+            new ProcessBuilder(
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    script.toString()
+            )
+                    .directory(updatesDirectory.toFile())
+                    .redirectInput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            LOGGER.info("Launched detached updater to apply SudAddons {} after the game exits.", stagedVersion);
+        } catch (Exception e) {
+            LOGGER.warn("Could not schedule the staged SudAddons update; the running JAR was left untouched.", e);
+            if (script != null) {
+                try {
+                    Files.deleteIfExists(script);
+                } catch (IOException cleanupError) {
+                    LOGGER.warn("Could not remove the temporary SudAddons update script.", cleanupError);
+                }
+            }
         }
     }
 
@@ -155,12 +230,13 @@ public final class ReleaseUpdateChecker {
             }
             verifyModJar(temporaryFile);
             moveIntoPlace(temporaryFile, destination);
+            STAGED_JAR.set(destination.toAbsolutePath().normalize());
         } finally {
             Files.deleteIfExists(temporaryFile);
         }
 
         queueNotice("§6[SudAddons] Downloaded " + asset.name()
-                + " to config/sudaddons/updates/. Restart using this staged JAR to apply the update.");
+                + " to config/sudaddons/updates/. It will be applied automatically when the game closes.");
     }
 
     private static void downloadAsset(
@@ -236,6 +312,10 @@ public final class ReleaseUpdateChecker {
     }
 
     private static void verifyModJar(Path file) throws IOException {
+        readModJarVersion(file);
+    }
+
+    private static String readModJarVersion(Path file) throws IOException {
         try (JarFile jar = new JarFile(file.toFile())) {
             var metadataEntry = jar.getJarEntry("fabric.mod.json");
             if (metadataEntry == null) {
@@ -247,10 +327,121 @@ public final class ReleaseUpdateChecker {
                 if (!"sudaddons".equals(optionalString(metadata, "id"))) {
                     throw new IOException("Downloaded JAR does not identify itself as SudAddons.");
                 }
+                String version = optionalString(metadata, "version");
+                if (version == null || parseVersion(version) == null) {
+                    throw new IOException("SudAddons JAR does not contain a valid version.");
+                }
+                return version;
             }
         } catch (RuntimeException e) {
             throw new IOException("Downloaded release asset is not a valid SudAddons JAR.", e);
         }
+    }
+
+    private static Path findRunningModJar() throws IOException {
+        var container = FabricLoader.getInstance().getModContainer("sudaddons")
+                .orElseThrow(() -> new IOException("Could not locate the loaded SudAddons mod."));
+        List<Path> candidates = new ArrayList<>();
+        for (Path originPath : container.getOrigin().getPaths()) {
+            Path path = originPath.toAbsolutePath().normalize();
+            if (Files.isDirectory(path)) {
+                LOGGER.info("Skipping automatic update application because SudAddons was loaded from a directory.");
+                return null;
+            }
+            if (!Files.isRegularFile(path)
+                    || !ASSET_NAME.matcher(path.getFileName().toString()).matches()) {
+                continue;
+            }
+            String lowerName = path.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (lowerName.contains("-sources.jar") || lowerName.contains("-javadoc.jar")) continue;
+            Path parent = path.getParent();
+            if (parent != null && parent.getFileName() != null
+                    && "mods".equalsIgnoreCase(parent.getFileName().toString())) {
+                candidates.add(path.toRealPath());
+            }
+        }
+        if (candidates.size() != 1) {
+            throw new IOException("Could not uniquely locate the loaded SudAddons JAR in the mods directory.");
+        }
+        return candidates.getFirst();
+    }
+
+    private static String createApplyScript(
+            Path stagedJar,
+            Path currentJar,
+            Path destination,
+            Path latestLog,
+            long processId
+    ) {
+        return """
+                $ErrorActionPreference = 'Stop'
+                $gamePid = %d
+                $staged = %s
+                $current = %s
+                $destination = %s
+                $temporary = $destination + '.sudaddons-pending'
+                $backup = $current + '.sudaddons-backup'
+                $logPath = %s
+                $scriptPath = $MyInvocation.MyCommand.Path
+                function Write-UpdateLog([string]$message) {
+                    try {
+                        Add-Content -LiteralPath $logPath -Value ("[SudAddons updater] " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + " " + $message) -Encoding UTF8
+                    } catch {}
+                }
+                try {
+                    while (Get-Process -Id $gamePid -ErrorAction SilentlyContinue) {
+                        Start-Sleep -Milliseconds 500
+                    }
+                    if (!(Test-Path -LiteralPath $staged -PathType Leaf)) { throw 'The staged JAR is missing.' }
+                    $expectedLength = (Get-Item -LiteralPath $staged).Length
+                    if ($expectedLength -le 0) { throw 'The staged JAR is empty.' }
+                    if ((Test-Path -LiteralPath $destination -PathType Leaf) -and ($destination -ne $current)) {
+                        throw 'A SudAddons JAR already exists at the update destination.'
+                    }
+                    if (Test-Path -LiteralPath $backup) { throw 'A previous update backup already exists.' }
+                    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+                    Copy-Item -LiteralPath $staged -Destination $temporary
+                    if ((Get-Item -LiteralPath $temporary).Length -ne $expectedLength) {
+                        throw 'The copied update JAR size did not match the staged file.'
+                    }
+                    Move-Item -LiteralPath $current -Destination $backup
+                    try {
+                        Move-Item -LiteralPath $temporary -Destination $destination
+                    } catch {
+                        if ((Test-Path -LiteralPath $backup) -and !(Test-Path -LiteralPath $destination)) {
+                            Move-Item -LiteralPath $backup -Destination $current
+                        }
+                        throw
+                    }
+                    Remove-Item -LiteralPath $backup -Force
+                    Remove-Item -LiteralPath $staged -Force
+                    Write-UpdateLog 'Applied staged SudAddons update successfully.'
+                } catch {
+                    if ((Test-Path -LiteralPath $backup) -and !(Test-Path -LiteralPath $current)
+                            -and !(Test-Path -LiteralPath $destination)) {
+                        try { Move-Item -LiteralPath $backup -Destination $current } catch {}
+                    }
+                    Write-UpdateLog ('Update application failed: ' + $_.Exception.Message)
+                } finally {
+                    if (Test-Path -LiteralPath $temporary) {
+                        try { Remove-Item -LiteralPath $temporary -Force } catch {}
+                    }
+                    Start-Sleep -Milliseconds 100
+                    try { Remove-Item -LiteralPath $scriptPath -Force } catch {
+                        Write-UpdateLog 'Could not remove the temporary update script.'
+                    }
+                }
+                """.formatted(
+                processId,
+                powershellQuote(stagedJar.toString()),
+                powershellQuote(currentJar.toString()),
+                powershellQuote(destination.toString()),
+                powershellQuote(latestLog.toString())
+        );
+    }
+
+    private static String powershellQuote(String value) {
+        return "'" + value.replace("'", "''") + "'";
     }
 
     private static String readCurrentModVersion() throws IOException {
