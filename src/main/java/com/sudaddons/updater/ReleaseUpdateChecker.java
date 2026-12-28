@@ -416,8 +416,7 @@ public final class ReleaseUpdateChecker {
                     Remove-Item -LiteralPath $staged -Force
                     Write-UpdateLog 'Applied staged SudAddons update successfully.'
                 } catch {
-                    if ((Test-Path -LiteralPath $backup) -and !(Test-Path -LiteralPath $current)
-                            -and !(Test-Path -LiteralPath $destination)) {
+                    if ((Test-Path -LiteralPath $backup) -and !(Test-Path -LiteralPath $current) -and !(Test-Path -LiteralPath $destination)) {
                         try { Move-Item -LiteralPath $backup -Destination $current } catch {}
                     }
                     Write-UpdateLog ('Update application failed: ' + $_.Exception.Message)
