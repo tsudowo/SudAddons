@@ -49,7 +49,9 @@ public final class RendTracker {
         final long throwTimeMs;
         double closestDistSq = Double.MAX_VALUE;
         long impactTimeMs = -1L;
-        boolean matched = false;
+        long lastMatchedHitMs = -1L;
+        double lastMatchedDamage;
+        boolean nearTarget;
 
         TrackedBone(int entityId, String owner, long throwTimeMs) {
             this.entityId = entityId;
@@ -57,6 +59,22 @@ public final class RendTracker {
             this.throwTimeMs = throwTimeMs;
         }
     }
+
+    private static final class BoneSequence {
+        final String owner;
+        final double outgoingDamage;
+        final long outgoingAtMs;
+        double returnDamage;
+        long returnAtMs = -1L;
+
+        BoneSequence(String owner, double outgoingDamage, long outgoingAtMs) {
+            this.owner = owner;
+            this.outgoingDamage = outgoingDamage;
+            this.outgoingAtMs = outgoingAtMs;
+        }
+    }
+
+    private record BoneHitClassification(String classification, String reason) {}
 
     private static final Pattern DAMAGE_PATTERN = Pattern.compile(
             "^\\s*[✧✦★☆✪✯✵✷❤⚡\\s]*([0-9][0-9,]*(?:\\.[0-9]+)?\\s*[kKmMbB]?)"
@@ -66,7 +84,12 @@ public final class RendTracker {
     private static final long MIN_BONE_FLIGHT_MS = 120L;
     private static final long MAX_BONE_FLIGHT_MS = 1800L;
     private static final long IMPACT_MATCH_WINDOW_MS = 220L;
-    private static final long SAME_TICK_AMBIGUITY_MS = 110L;
+    private static final long BONE_HIT_DEDUP_WINDOW_MS = 300L;
+    private static final long BONE_RETURN_WINDOW_MS = 1800L;
+    private static final long BACKBONE_CHAIN_WINDOW_MS = 1000L;
+    private static final long CONSUMED_HOLOGRAM_DEDUP_WINDOW_MS = 1200L;
+    private static final double BONE_RETURN_MIN_RATIO = 1.5;
+    private static final double BONE_RETURN_MAX_RATIO = 2.5;
     private static final long ICE_SPRAY_COOLDOWN_MS = 1500L;
     private static final long ICE_SPRAY_CONFIRM_WINDOW_MS = 1300L;
     private static final double ICE_SPRAY_PARTICLE_HITBOX_MARGIN = 3.0;
@@ -86,11 +109,18 @@ public final class RendTracker {
     private static int lastTargetArrowCount = -1;
     private static long lastRendCueMs = 0L;
     private static int lastRendCueTargetId = -1;
+    private static long lastRendCueUsedMs = 0L;
     private static long lastBackboneDamageMs = 0L;
+    private static double lastBackboneDamageValue;
+    private static long lastBoneDamageMs;
+    private static long lastPullHologramMs;
+    private static int lastPullHologramTargetId = -1;
 
     private static final List<TrackedBone> activeBones = new ArrayList<>();
+    private static final List<BoneSequence> boneSequences = new ArrayList<>();
     private static final Set<Integer> seenEntityIds = new HashSet<>();
     private static final Set<Integer> seenBoneEntityIds = new HashSet<>();
+    private static final Map<Integer, Long> consumedHologramTimes = new HashMap<>();
     private static final Set<Integer> debuggedCandidateIds = new HashSet<>();
     private static final Map<String, Long> recentIceSprayHolders = new HashMap<>();
     private static final Map<String, Long> recentPullHolders = new HashMap<>();
@@ -160,14 +190,16 @@ public final class RendTracker {
         final LinkedHashSet<String> pullers = new LinkedHashSet<>();
         long lastHitMs;
         double damage;
+        double backboneReferenceDamage;
         String source;
 
-        PendingPull(long now, double damage, List<String> pullers, String source) {
+        PendingPull(long now, double damage, List<String> pullers, String source, double backboneReferenceDamage) {
             firstHitMs = now;
             lastHitMs = now;
             this.damage = damage;
             this.pullers.addAll(pullers);
             this.source = source;
+            this.backboneReferenceDamage = backboneReferenceDamage;
         }
     }
 
@@ -183,10 +215,17 @@ public final class RendTracker {
         lastTargetArrowCount = -1;
         lastRendCueMs = 0L;
         lastRendCueTargetId = -1;
+        lastRendCueUsedMs = 0L;
         lastBackboneDamageMs = 0L;
+        lastBackboneDamageValue = 0.0;
+        lastBoneDamageMs = 0L;
+        lastPullHologramMs = 0L;
+        lastPullHologramTargetId = -1;
         activeBones.clear();
+        boneSequences.clear();
         seenEntityIds.clear();
         seenBoneEntityIds.clear();
+        consumedHologramTimes.clear();
         debuggedCandidateIds.clear();
         pendingIceSprays.clear();
         pendingPull = null;
@@ -213,8 +252,15 @@ public final class RendTracker {
         lastTargetArrowCount = -1;
         lastRendCueMs = 0L;
         lastRendCueTargetId = -1;
+        lastRendCueUsedMs = 0L;
         lastBackboneDamageMs = 0L;
+        lastBackboneDamageValue = 0.0;
+        lastBoneDamageMs = 0L;
+        lastPullHologramMs = 0L;
+        lastPullHologramTargetId = -1;
+        boneSequences.clear();
         seenBoneEntityIds.clear();
+        consumedHologramTimes.clear();
         backboneRows.clear();
         pullRows.clear();
         iceSprayLine = "Waiting...";
@@ -286,7 +332,7 @@ public final class RendTracker {
         if (!mc.isSameThread() || mc.level == null || mc.player == null) return;
 
         String soundId = packet.getSound().value().location().toString();
-        if (isRendPullSound(soundId) && !SudConfig.devDummyMode) {
+        if (isRendPullSound(soundId)) {
             LivingEntity target = findTarget(mc.level, mc.player);
             if (target != null) {
                 double distanceSq = distanceToBoxSq(
@@ -411,7 +457,13 @@ public final class RendTracker {
             targetLabel = SudConfig.devDummyMode ? "No Dummy Found" : "Searching Kuudra...";
         }
 
-        updateActiveBones(level, target, now);
+        pruneCombatState(now);
+        if (target != null
+                && target.getId() == lastTargetId
+                && target.getArrowCount() < lastTargetArrowCount) {
+            markRendCue(target, now, "target arrow count decreased by "
+                    + (lastTargetArrowCount - target.getArrowCount()));
+        }
 
         List<ArmorStand> armorStands = new ArrayList<>();
         List<Entity> iceBlockVisuals = new ArrayList<>();
@@ -437,9 +489,11 @@ public final class RendTracker {
             }
         }
 
+        updateActiveBones(level, target, now);
+
         for (ArmorStand stand : armorStands) {
             int entityId = stand.getId();
-            if (seenEntityIds.contains(entityId)) continue;
+            if (isHologramConsumed(entityId, now)) continue;
 
             if (isIceSprayStand(stand)) {
                 if (target != null && confirmIceSprayFromEntity(stand, target, level, now)) {
@@ -459,23 +513,39 @@ public final class RendTracker {
             Matcher matcher = DAMAGE_PATTERN.matcher(plainText);
             if (!matcher.matches() || !containsDigit(plainText)) {
                 if (containsDigit(plainText)) {
-                    debugSkipOnce(entityId, "Backbone candidate skipped: hologram text did not match damage format; raw=\""
-                            + escapeDebugText(rawText) + "\", plain=\"" + escapeDebugText(plainText) + "\".");
+                    debugDamageRejectionOnce(
+                            entityId, rawText, plainText, Double.NaN, "hologram text did not match damage format"
+                    );
+                    markHologramConsumed(entityId, now);
                 }
                 continue;
             }
+            String damageText = matcher.group(1);
+            double damage = parseDamageValue(damageText);
+            if (!Double.isFinite(damage) || damage <= 0.0) {
+                debugDamageClassification(entityId, rawText, plainText, damage, "rejected",
+                        "numeric damage value could not be parsed");
+                markHologramConsumed(entityId, now);
+                continue;
+            }
             if (target == null) {
-                debugSkipOnce(entityId, "Backbone candidate skipped: no target was available.");
+                debugDamageRejectionOnce(entityId, rawText, plainText, damage,
+                        "no target was available");
+                markHologramConsumed(entityId, now);
                 continue;
             }
 
             double radiusSq = SudConfig.devDummyMode ? 36.0 : 529.0;
             if (stand.distanceToSqr(target) > radiusSq) {
-                debugSkipOnce(entityId, "Backbone candidate skipped: damage hologram was outside target radius.");
+                debugDamageRejectionOnce(entityId, rawText, plainText, damage,
+                        "damage hologram was outside the target radius");
+                markHologramConsumed(entityId, now);
                 continue;
             }
-            if (handleDamageHologram(entityId, level, target, matcher.group(1), now)) {
-                seenEntityIds.add(entityId);
+            if (handleDamageHologram(
+                    entityId, level, target, rawText, plainText, damageText, damage, now
+            )) {
+                markHologramConsumed(entityId, now);
                 debuggedCandidateIds.remove(entityId);
             }
         }
@@ -503,22 +573,24 @@ public final class RendTracker {
                 lastRendCueTargetId = -1;
             } else {
                 int arrowCount = target.getArrowCount();
-                if (!SudConfig.devDummyMode && arrowCount < lastTargetArrowCount) {
-                    markRendCue(target, now, "target arrow count decreased by "
-                            + (lastTargetArrowCount - arrowCount));
-                }
-
                 float hp = target.getHealth();
                 if (lastTargetHp > 0f && hp < lastTargetHp) {
                     float delta = lastTargetHp - hp;
                     if (!SudConfig.devDummyMode && target instanceof MagmaCube && delta > 0f) {
                         if (now - lastBackboneDamageMs <= BACKBONE_PULL_EXCLUSION_MS
+                                || now - lastBoneDamageMs <= BACKBONE_PULL_EXCLUSION_MS
                                 || hasRecentBackboneImpact(now)
                                 || hasPotentialBackboneCandidate(now)) {
                             debug("Kuudra HP delta ignored: Backbone impact was matched or is still in its timing window.");
+                        } else if (lastPullHologramTargetId == target.getId()
+                                && now - lastPullHologramMs <= SudConfig.pullGroupingWindowMs) {
+                            debug("Kuudra HP delta ignored: matching Pull hologram was already recorded.");
                         } else if (hasRecentRendCue(target.getId(), now)) {
                             double scaledDamage = delta * KUUDRA_LAIR_HP_SCALE;
                             recordPull(level, target, scaledDamage, now, "Rend cue + HP delta");
+                            consumeRendCue(target.getId(), now);
+                            lastPullHologramMs = now;
+                            lastPullHologramTargetId = target.getId();
                         } else {
                             debug("Kuudra HP delta ignored: no recent Rend cue (target arrow-count drop or Rend sound).");
                         }
@@ -535,6 +607,7 @@ public final class RendTracker {
         if (seenEntityIds.size() > 5000) {
             seenEntityIds.clear();
             seenBoneEntityIds.clear();
+            consumedHologramTimes.clear();
             debuggedCandidateIds.clear();
         }
     }
@@ -573,19 +646,18 @@ public final class RendTracker {
                 if (bone.impactTimeMs < 0L) {
                     bone.impactTimeMs = now;
                 }
+                bone.nearTarget = false;
                 continue;
             }
 
             double distSq = ent.getBoundingBox().distanceToSqr(target.getBoundingBox());
             double hitThresholdSq = SudConfig.devDummyMode ? 4.0 : 25.0;
-            if (distSq < bone.closestDistSq) {
-                bone.closestDistSq = distSq;
-                if (distSq <= hitThresholdSq) {
-                    bone.impactTimeMs = now;
-                }
-            } else if (bone.impactTimeMs < 0L && bone.closestDistSq <= hitThresholdSq) {
+            bone.closestDistSq = Math.min(bone.closestDistSq, distSq);
+            boolean nearTarget = distSq <= hitThresholdSq;
+            if (nearTarget && !bone.nearTarget) {
                 bone.impactTimeMs = now;
             }
+            bone.nearTarget = nearTarget;
         }
     }
 
@@ -593,69 +665,207 @@ public final class RendTracker {
             int entityId,
             ClientLevel level,
             LivingEntity target,
+            String rawText,
+            String plainText,
             String dmgText,
+            double damage,
             long now
     ) {
         List<TrackedBone> matchedBones = new ArrayList<>();
+        List<TrackedBone> duplicateBones = new ArrayList<>();
         for (TrackedBone bone : activeBones) {
             long age = now - bone.throwTimeMs;
             if (age < MIN_BONE_FLIGHT_MS || age > MAX_BONE_FLIGHT_MS) continue;
+            if (bone.impactTimeMs <= 0L
+                    || Math.abs(now - bone.impactTimeMs) > IMPACT_MATCH_WINDOW_MS) continue;
 
-            if (bone.impactTimeMs > 0L) {
-                if (Math.abs(now - bone.impactTimeMs) <= IMPACT_MATCH_WINDOW_MS) {
-                    matchedBones.add(bone);
-                }
+            boolean duplicateWindow = bone.lastMatchedHitMs >= 0L
+                    && now - bone.lastMatchedHitMs < BONE_HIT_DEDUP_WINDOW_MS;
+            if (duplicateWindow && isSameDamage(bone.lastMatchedDamage, damage)) {
+                duplicateBones.add(bone);
+            } else {
+                matchedBones.add(bone);
             }
         }
 
+        if (matchedBones.isEmpty() && !duplicateBones.isEmpty()) {
+            lastBoneDamageMs = now;
+            debugDamageClassification(entityId, rawText, plainText, damage, "ignored-bone-return",
+                    "same damage repeated within the Bonemerang hologram dedup window");
+            return true;
+        }
         if (!matchedBones.isEmpty()) {
-            List<String> owners = new ArrayList<>();
-            long anchorTime = matchedBones.get(0).impactTimeMs > 0L
-                    ? matchedBones.get(0).impactTimeMs
-                    : matchedBones.get(0).throwTimeMs;
-
-            for (TrackedBone b : matchedBones) {
-                long ref = b.impactTimeMs > 0L ? b.impactTimeMs : b.throwTimeMs;
-                if (Math.abs(ref - anchorTime) <= SAME_TICK_AMBIGUITY_MS || matchedBones.size() > 1) {
-                    if (!owners.contains(b.owner)) {
-                        owners.add(b.owner);
-                    }
-                }
+            LinkedHashSet<String> owners = new LinkedHashSet<>();
+            List<String> sequenceDetails = new ArrayList<>();
+            boolean returnHit = false;
+            for (TrackedBone bone : matchedBones) {
+                if (!owners.add(bone.owner)) continue;
+                BoneHitClassification classification = classifyBoneHit(bone.owner, damage, now);
+                returnHit |= classification.classification().equals("ignored-bone-return");
+                sequenceDetails.add(bone.owner + ": " + classification.reason());
             }
+            for (TrackedBone bone : matchedBones) {
+                bone.lastMatchedHitMs = now;
+                bone.lastMatchedDamage = damage;
+            }
+            lastBoneDamageMs = now;
+            debugDamageClassification(
+                    entityId,
+                    rawText,
+                    plainText,
+                    damage,
+                    returnHit ? "ignored-bone-return" : "ignored-bone-out",
+                    String.join("; ", sequenceDetails)
+            );
+            return true;
+        }
 
-            String label = String.join(" / ", new LinkedHashSet<>(owners));
-            String row = label + ": " + dmgText + " (" + getElapsedFormatted() + ")";
+        List<BoneSequence> returnedChains = matchUntrackedBoneReturn(damage, now);
+        if (!returnedChains.isEmpty()) {
+            List<String> details = new ArrayList<>();
+            LinkedHashSet<String> owners = new LinkedHashSet<>();
+            for (BoneSequence sequence : returnedChains) {
+                sequence.returnDamage = damage;
+                sequence.returnAtMs = now;
+                owners.add(sequence.owner);
+                details.add(sequence.owner + " ratio="
+                        + formatDistance(damage / sequence.outgoingDamage));
+            }
+            lastBoneDamageMs = now;
+            debugDamageClassification(entityId, rawText, plainText, damage, "ignored-bone-return",
+                    "outgoing/return ratio matched without an active projectile entity; owners="
+                            + String.join(" / ", owners) + ", " + String.join("; ", details));
+            return true;
+        }
+
+        List<BoneSequence> completedChains = findBackboneFinalChains(damage, now);
+        if (!completedChains.isEmpty()) {
+            LinkedHashSet<String> owners = new LinkedHashSet<>();
+            for (BoneSequence sequence : completedChains) {
+                owners.add(sequence.owner);
+            }
+            String row = String.join(" / ", owners) + ": " + dmgText + " (" + getElapsedFormatted() + ")";
             addBounded(backboneRows, row, 5);
             lastBackboneDamageMs = now;
-            debug("Backbone -> " + row);
-            matchedBones.forEach(bone -> bone.matched = true);
-            activeBones.removeAll(matchedBones);
+            lastBackboneDamageValue = damage;
+            boneSequences.removeAll(completedChains);
+            double reference = completedChains.stream()
+                    .mapToDouble(sequence -> Math.min(sequence.outgoingDamage, sequence.returnDamage))
+                    .max()
+                    .orElse(0.0);
+            debugDamageClassification(entityId, rawText, plainText, damage, "backbone",
+                    "followed a Bonemerang out/return chain; damage/reference="
+                            + formatDistance(damage / reference)
+                            + ", owners=" + String.join(" / ", owners));
             return true;
         }
 
         if (hasPotentialBackboneCandidate(now)) {
-            debugSkipOnce(entityId, "Backbone candidate deferred: a bone may still match its impact window.");
+            debugDamageRejectionOnce(entityId, rawText, plainText, damage,
+                    "a tracked bone is still inside its impact window");
             return false;
         }
-        if (SudConfig.devDummyMode) {
-            double damage = parseDamageValue(dmgText);
-            if (!Double.isFinite(damage) || damage <= 0.0) {
-                debugSkipOnce(entityId, "Pull hologram skipped: damage value could not be parsed.");
-                return false;
-            }
-            recordPull(level, target, damage, now, "dummy-holo");
+
+        if (hasRecentRendCue(target.getId(), now)) {
+            recordPull(level, target, damage, now, "Rend cue + damage hologram");
+            consumeRendCue(target.getId(), now);
+            lastPullHologramMs = now;
+            lastPullHologramTargetId = target.getId();
+            debugDamageClassification(entityId, rawText, plainText, damage, "pull",
+                    "recent Rend cue matched the target and no Bonemerang chain consumed this hologram");
             return true;
         }
 
-        debugSkipOnce(entityId, "Backbone candidate skipped: no bone matched the impact timing window.");
-        return false;
+        debugDamageRejectionOnce(entityId, rawText, plainText, damage,
+                "no Bonemerang chain or recent Pull cue matched this hologram");
+        return true;
+    }
+
+    private static List<BoneSequence> matchUntrackedBoneReturn(double damage, long now) {
+        List<BoneSequence> matches = new ArrayList<>();
+        for (BoneSequence sequence : boneSequences) {
+            long age = now - sequence.outgoingAtMs;
+            if (sequence.returnAtMs >= 0L || age < 0L || age > BONE_RETURN_WINDOW_MS) {
+                continue;
+            }
+            double ratio = damage / sequence.outgoingDamage;
+            if (ratio >= BONE_RETURN_MIN_RATIO && ratio <= BONE_RETURN_MAX_RATIO) {
+                matches.add(sequence);
+            }
+        }
+        return matches;
+    }
+
+    private static BoneHitClassification classifyBoneHit(String owner, double damage, long now) {
+        BoneSequence outgoing = null;
+        for (BoneSequence sequence : boneSequences) {
+            if (!sequence.owner.equals(owner)
+                    || sequence.returnAtMs >= 0L
+                    || now - sequence.outgoingAtMs < 0L
+                    || now - sequence.outgoingAtMs > BONE_RETURN_WINDOW_MS) {
+                continue;
+            }
+            if (outgoing == null || sequence.outgoingAtMs > outgoing.outgoingAtMs) {
+                outgoing = sequence;
+            }
+        }
+
+        if (outgoing != null && outgoing.outgoingDamage > 0.0) {
+            double ratio = damage / outgoing.outgoingDamage;
+            if (ratio >= BONE_RETURN_MIN_RATIO && ratio <= BONE_RETURN_MAX_RATIO) {
+                outgoing.returnDamage = damage;
+                outgoing.returnAtMs = now;
+                return new BoneHitClassification(
+                        "ignored-bone-return",
+                        "return damage/outgoing damage=" + formatDistance(ratio)
+                                + " within the Bonemerang return window"
+                );
+            }
+            boneSequences.add(new BoneSequence(owner, damage, now));
+            return new BoneHitClassification(
+                    "ignored-bone-out",
+                    "return ratio " + formatDistance(ratio)
+                            + " was outside the expected range; began a new outgoing sequence"
+            );
+        }
+
+        boneSequences.add(new BoneSequence(owner, damage, now));
+        return new BoneHitClassification("ignored-bone-out", "first hit in a Bonemerang sequence");
+    }
+
+    private static boolean isSameDamage(double previousDamage, double damage) {
+        return previousDamage > 0.0
+                && Math.abs(previousDamage - damage) <= Math.max(1.0, previousDamage * 0.02);
+    }
+
+    private static List<BoneSequence> findBackboneFinalChains(double damage, long now) {
+        List<BoneSequence> matches = new ArrayList<>();
+        for (BoneSequence sequence : boneSequences) {
+            if (sequence.returnAtMs < 0L) continue;
+            long age = now - sequence.returnAtMs;
+            if (age < 0L || age > BACKBONE_CHAIN_WINDOW_MS) continue;
+            double reference = Math.min(sequence.outgoingDamage, sequence.returnDamage);
+            if (reference > 0.0 && damage / reference >= SudConfig.backboneFinalDamageRatio) {
+                matches.add(sequence);
+            }
+        }
+        return matches;
     }
 
     private static boolean hasPotentialBackboneCandidate(long now) {
         for (TrackedBone bone : activeBones) {
             long age = now - bone.throwTimeMs;
             if (age < 0L || age > MAX_BONE_FLIGHT_MS) continue;
-            if (bone.impactTimeMs < 0L || Math.abs(now - bone.impactTimeMs) <= IMPACT_MATCH_WINDOW_MS) {
+            if (bone.lastMatchedHitMs >= 0L
+                    && now - bone.lastMatchedHitMs <= IMPACT_MATCH_WINDOW_MS) {
+                continue;
+            }
+            if (bone.impactTimeMs > 0L
+                    && Math.abs(now - bone.impactTimeMs) <= IMPACT_MATCH_WINDOW_MS) {
+                return true;
+            }
+            double potentialImpactDistanceSq = (SudConfig.devDummyMode ? 4.0 : 25.0) * 4.0;
+            if (bone.impactTimeMs < 0L && bone.closestDistSq <= potentialImpactDistanceSq) {
                 return true;
             }
         }
@@ -698,11 +908,14 @@ public final class RendTracker {
         }
         if (pendingPull == null) {
             if (pullers.isEmpty()) pullers.add("Unknown");
-            pendingPull = new PendingPull(now, damage, pullers, source);
+            pendingPull = new PendingPull(now, damage, pullers, source, lastBackboneDamageValue);
             debug("Pull group started [" + source + "].");
         } else {
             pendingPull.lastHitMs = now;
             pendingPull.damage += damage;
+            pendingPull.backboneReferenceDamage = Math.max(
+                    pendingPull.backboneReferenceDamage, lastBackboneDamageValue
+            );
             pendingPull.source = pendingPull.source.equals(source) ? source : "grouped";
             if (!pullers.isEmpty()) {
                 pendingPull.pullers.remove("Unknown");
@@ -723,9 +936,12 @@ public final class RendTracker {
         if (pendingPull == null) return;
         PendingPull completed = pendingPull;
         pendingPull = null;
-        if (completed.damage < SudConfig.minimumPullDamage) {
+        double relativeMinimum = completed.backboneReferenceDamage * SudConfig.pullBackboneRatio;
+        if (completed.damage < relativeMinimum) {
             debug("Pull group rejected: " + formatCompact(completed.damage)
-                    + " is below the configured minimum " + formatCompact(SudConfig.minimumPullDamage) + ".");
+                    + " is below the configured relative minimum " + formatCompact(relativeMinimum)
+                    + " (" + formatCompact(completed.backboneReferenceDamage) + " Backbone x "
+                    + formatDistance(SudConfig.pullBackboneRatio) + ").");
             return;
         }
 
@@ -894,13 +1110,22 @@ public final class RendTracker {
     private static void markRendCue(LivingEntity target, long now, String source) {
         lastRendCueMs = now;
         lastRendCueTargetId = target.getId();
+        lastRendCueUsedMs = 0L;
         debug("Rend pull cue detected for target " + target.getId() + " from " + source + ".");
     }
 
     private static boolean hasRecentRendCue(int targetId, long now) {
         return targetId == lastRendCueTargetId
                 && now - lastRendCueMs >= 0L
-                && now - lastRendCueMs <= REND_PULL_CUE_WINDOW_MS;
+                && now - lastRendCueMs <= REND_PULL_CUE_WINDOW_MS
+                && (lastRendCueUsedMs == 0L
+                || now - lastRendCueUsedMs <= SudConfig.pullGroupingWindowMs);
+    }
+
+    private static void consumeRendCue(int targetId, long now) {
+        if (targetId == lastRendCueTargetId && lastRendCueUsedMs == 0L) {
+            lastRendCueUsedMs = now;
+        }
     }
 
     private static boolean isRendPullSound(String soundId) {
@@ -925,6 +1150,59 @@ public final class RendTracker {
             debug("Ice Spray candidate rejected: " + reason + " (target " + candidate.targetId() + ").");
         }
         pendingIceSprays.clear();
+    }
+
+    private static void debugDamageClassification(
+            int entityId,
+            String rawText,
+            String plainText,
+            double damage,
+            String classification,
+            String reason
+    ) {
+        String damageText = Double.isFinite(damage) ? Double.toString(damage) : "unparsed";
+        debug("Damage hologram entity=" + entityId
+                + " damage=" + damageText
+                + " mode=" + (SudConfig.devDummyMode ? "dummy" : "live")
+                + " classification=" + classification
+                + " reason=\"" + escapeDebugText(reason) + "\""
+                + " raw=\"" + escapeDebugText(rawText) + "\""
+                + " stripped=\"" + escapeDebugText(plainText) + "\".");
+    }
+
+    private static void debugDamageRejectionOnce(
+            int entityId,
+            String rawText,
+            String plainText,
+            double damage,
+            String reason
+    ) {
+        if (SudConfig.debugChat && debuggedCandidateIds.add(entityId)) {
+            debugDamageClassification(entityId, rawText, plainText, damage, "rejected", reason);
+        }
+    }
+
+    private static boolean isHologramConsumed(int entityId, long now) {
+        Long consumedAt = consumedHologramTimes.get(entityId);
+        if (consumedAt != null && now - consumedAt <= CONSUMED_HOLOGRAM_DEDUP_WINDOW_MS) {
+            return true;
+        }
+        return seenEntityIds.contains(entityId);
+    }
+
+    private static void markHologramConsumed(int entityId, long now) {
+        seenEntityIds.add(entityId);
+        consumedHologramTimes.put(entityId, now);
+    }
+
+    private static void pruneCombatState(long now) {
+        consumedHologramTimes.entrySet().removeIf(entry ->
+                now - entry.getValue() > CONSUMED_HOLOGRAM_DEDUP_WINDOW_MS);
+        boneSequences.removeIf(sequence -> {
+            long eventTime = sequence.returnAtMs >= 0L ? sequence.returnAtMs : sequence.outgoingAtMs;
+            long maxAge = sequence.returnAtMs >= 0L ? BACKBONE_CHAIN_WINDOW_MS : BONE_RETURN_WINDOW_MS;
+            return now - eventTime > maxAge;
+        });
     }
 
     private static void debugSkipOnce(int entityId, String reason) {
