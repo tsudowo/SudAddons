@@ -193,9 +193,9 @@ public final class RendTracker {
     private static final long IMPACT_MATCH_WINDOW_MS = 220L;
     private static final long BONE_HIT_DEDUP_WINDOW_MS = 300L;
     private static final long BONE_RETURN_WINDOW_MS = 1800L;
-    private static final long BACKBONE_POST_RETURN_MIN_MS = 500L;
+    private static final long BACKBONE_POST_RETURN_MIN_MS = 250L;
     private static final long BACKBONE_POST_RETURN_MAX_MS = 2500L;
-    private static final long RETRO_BACKBONE_MIN_GAP_MS = 500L;
+    private static final long RETRO_BACKBONE_MIN_GAP_MS = 250L;
     private static final long RETRO_BACKBONE_MAX_GAP_MS = 3000L;
     private static final long DAMAGE_HOLOGRAM_HISTORY_MS = 3000L;
     private static final long CONSUMED_HOLOGRAM_DEDUP_WINDOW_MS = 1200L;
