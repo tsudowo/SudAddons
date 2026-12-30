@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class CosmeticsManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(CosmeticsManager.class);
     private static final String DEFAULT_URL =
-            "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json";
+            "https://api.github.com/repos/tsudowo/SudAddons/contents/cosmetics.json?ref=master";
     private static final Path CACHE_PATH = FabricLoader.getInstance().getConfigDir()
             .resolve("sudaddons")
             .resolve("cosmetics-cache.json");
@@ -143,11 +143,16 @@ public final class CosmeticsManager {
     private static void fetch() {
         try {
             URI uri = validateUrl(SudConfig.cosmeticsRawUrl);
+            boolean githubApi = "api.github.com".equalsIgnoreCase(uri.getHost());
             HttpRequest.Builder request = HttpRequest.newBuilder(uri)
                     .timeout(Duration.ofSeconds(20))
-                    .header("Accept", "application/json")
+                    .header("Accept", githubApi ? "application/vnd.github.raw+json" : "application/json")
                     .header("User-Agent", "SudAddons-Cosmetics")
                     .GET();
+            if (githubApi) request.header("X-GitHub-Api-Version", "2022-11-28");
+            if (githubApi && SudConfig.githubToken != null && !SudConfig.githubToken.isBlank()) {
+                request.header("Authorization", "Bearer " + SudConfig.githubToken.trim());
+            }
             String etag = readEtag(uri);
             if (HAS_VALID_CACHE.get() && etag != null) {
                 request.header("If-None-Match", etag);
@@ -196,9 +201,12 @@ public final class CosmeticsManager {
             URI uri = URI.create(configuredUrl == null || configuredUrl.isBlank()
                     ? DEFAULT_URL
                     : configuredUrl.trim());
+            String host = uri.getHost();
             if (!"https".equalsIgnoreCase(uri.getScheme())
-                    || !"raw.githubusercontent.com".equalsIgnoreCase(uri.getHost())) {
-                throw new IOException("Cosmetics URL must use HTTPS on raw.githubusercontent.com.");
+                    || host == null
+                    || (!"raw.githubusercontent.com".equalsIgnoreCase(host)
+                    && !"api.github.com".equalsIgnoreCase(host))) {
+                throw new IOException("Cosmetics URL must use HTTPS on raw.githubusercontent.com or api.github.com.");
             }
             return uri;
         } catch (IllegalArgumentException e) {
@@ -217,8 +225,18 @@ public final class CosmeticsManager {
             throw new IOException("The cosmetics payload must be a UUID-keyed JSON object.");
         }
 
+        JsonObject rootObject = root.getAsJsonObject();
+        JsonObject players = rootObject;
+        if (rootObject.has("players")) {
+            JsonElement playersElement = rootObject.get("players");
+            if (!playersElement.isJsonObject()) {
+                throw new IOException("The cosmetics payload 'players' field must be a UUID-keyed object.");
+            }
+            players = playersElement.getAsJsonObject();
+        }
+
         Map<UUID, Cosmetic> parsed = new HashMap<>();
-        for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject().entrySet()) {
+        for (Map.Entry<String, JsonElement> entry : players.entrySet()) {
             UUID uuid;
             try {
                 uuid = UUID.fromString(entry.getKey().toLowerCase(Locale.ROOT));

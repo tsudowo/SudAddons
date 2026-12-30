@@ -1,6 +1,7 @@
 package com.sudaddons.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.sudaddons.cosmetics.CosmeticRenderStateAccess;
 import com.sudaddons.cosmetics.CosmeticsManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
@@ -25,7 +26,7 @@ public abstract class AvatarRendererMixin {
             float partialTick,
             CallbackInfo ci
     ) {
-        CosmeticAvatarRenderState cosmeticState = (CosmeticAvatarRenderState) state;
+        CosmeticRenderStateAccess cosmeticState = (CosmeticRenderStateAccess) state;
         cosmeticState.sudaddons$setCosmetic(null);
         Minecraft minecraft = Minecraft.getInstance();
         if (!(entity instanceof Player player)
@@ -63,7 +64,7 @@ public abstract class AvatarRendererMixin {
             CallbackInfo ci
     ) {
         CosmeticsManager.Cosmetic cosmetic =
-                ((CosmeticAvatarRenderState) state).sudaddons$getCosmetic();
+                ((CosmeticRenderStateAccess) state).sudaddons$getCosmetic();
         if (cosmetic == null) return;
         float scale = (float) cosmetic.scale();
         poseStack.scale(scale, scale * (float) cosmetic.heightScale(), scale);

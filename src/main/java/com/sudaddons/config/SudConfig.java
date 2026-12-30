@@ -11,6 +11,10 @@ import java.util.Properties;
 
 public final class SudConfig {
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("sudaddons.properties");
+    private static final String DEFAULT_COSMETICS_URL =
+            "https://api.github.com/repos/tsudowo/SudAddons/contents/cosmetics.json?ref=master";
+    private static final String LEGACY_COSMETICS_URL =
+            "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json";
 
     public static int hudX = 12;
     public static int hudY = 48;
@@ -19,8 +23,7 @@ public final class SudConfig {
     public static String githubToken = "";
     public static String githubRepoOwner = "tsudowo";
     public static String githubRepoName = "SudAddons";
-    public static String cosmeticsRawUrl =
-            "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json";
+    public static String cosmeticsRawUrl = DEFAULT_COSMETICS_URL;
     public static boolean rendHelperEnabled = true;
     public static boolean hudEnabled = true;
     public static boolean devDummyMode = false;
@@ -47,10 +50,11 @@ public final class SudConfig {
             githubToken = props.getProperty("githubToken", "").trim();
             githubRepoOwner = props.getProperty("githubRepoOwner", "tsudowo").trim();
             githubRepoName = props.getProperty("githubRepoName", "SudAddons").trim();
-            cosmeticsRawUrl = props.getProperty("cosmeticsRawUrl",
-                    "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json").trim();
-            if (cosmeticsRawUrl.isBlank()) {
-                cosmeticsRawUrl = "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json";
+            String configuredCosmeticsUrl = props.getProperty("cosmeticsRawUrl", DEFAULT_COSMETICS_URL).trim();
+            if (configuredCosmeticsUrl.isBlank() || configuredCosmeticsUrl.equals(LEGACY_COSMETICS_URL)) {
+                cosmeticsRawUrl = DEFAULT_COSMETICS_URL;
+            } else {
+                cosmeticsRawUrl = configuredCosmeticsUrl;
             }
             rendHelperEnabled = Boolean.parseBoolean(props.getProperty("rendHelperEnabled", "true"));
             hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
@@ -74,9 +78,7 @@ public final class SudConfig {
         props.setProperty("githubToken", githubToken == null ? "" : githubToken);
         props.setProperty("githubRepoOwner", githubRepoOwner == null ? "tsudowo" : githubRepoOwner);
         props.setProperty("githubRepoName", githubRepoName == null ? "SudAddons" : githubRepoName);
-        props.setProperty("cosmeticsRawUrl", cosmeticsRawUrl == null
-                ? "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json"
-                : cosmeticsRawUrl);
+        props.setProperty("cosmeticsRawUrl", cosmeticsRawUrl == null ? DEFAULT_COSMETICS_URL : cosmeticsRawUrl);
         props.setProperty("rendHelperEnabled", String.valueOf(rendHelperEnabled));
         props.setProperty("hudEnabled", String.valueOf(hudEnabled));
         props.setProperty("devDummyMode", String.valueOf(devDummyMode));

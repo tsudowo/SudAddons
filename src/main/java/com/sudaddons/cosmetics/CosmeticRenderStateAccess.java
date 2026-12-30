@@ -1,8 +1,6 @@
-package com.sudaddons.mixin;
+package com.sudaddons.cosmetics;
 
-import com.sudaddons.cosmetics.CosmeticsManager;
-
-public interface CosmeticAvatarRenderState {
+public interface CosmeticRenderStateAccess {
     CosmeticsManager.Cosmetic sudaddons$getCosmetic();
 
     void sudaddons$setCosmetic(CosmeticsManager.Cosmetic cosmetic);
