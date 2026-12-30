@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "players": {
+    "de18d3a2-6004-4f98-809f-72d2391a21cb": {
+      "nameOverride": "Sud",
+      "nameMode": "wave",
+      "waveColorA": "#FFD700",
+      "waveColorB": "#FFFFFF",
+      "waveSpeed": 1.2,
+      "waveSpread": 0.35,
+      "waveReverse": false,
+      "scale": 0.6,
+      "heightScale": 0.6
+    }
+  }
+}
