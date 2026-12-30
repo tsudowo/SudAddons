@@ -33,7 +33,8 @@ import java.util.regex.Pattern;
 
 public final class DungeonStatsChecker {
     private static final Logger LOGGER = LoggerFactory.getLogger(DungeonStatsChecker.class);
-    private static final String USER_AGENT = "SudAddons/1.0.31 (Minecraft Fabric client)";
+    private static final String USER_AGENT = "SudAddons/1.0.36 (Minecraft Fabric client)";
+    private static final String HYPIXEL_PROXY_URL = "https://api.sudaddons.workers.dev";
     private static final Pattern PLAYER_NAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
     private static final Pattern PARTY_FINDER_JOIN = Pattern.compile(
             "^Party Finder > ([A-Za-z0-9_]{1,16}) joined the dungeon group! \\(([^)]*)\\)$");
@@ -74,10 +75,9 @@ public final class DungeonStatsChecker {
             reportError("Invalid Minecraft player name.");
             return;
         }
-        String configuredApiKey = SudConfig.hypixelApiKey == null ? "" : SudConfig.hypixelApiKey.trim();
         EXECUTOR.execute(() -> {
             try {
-                StatsResult result = loadStats(playerName, configuredApiKey);
+                StatsResult result = loadStats(playerName);
                 Minecraft minecraft = Minecraft.getInstance();
                 if (minecraft == null) return;
                 minecraft.execute(() -> {
@@ -101,23 +101,17 @@ public final class DungeonStatsChecker {
             reportError("Invalid Minecraft player name.");
             return;
         }
-        String configuredApiKey = SudConfig.hypixelApiKey == null ? "" : SudConfig.hypixelApiKey.trim();
         EXECUTOR.execute(() -> {
             try {
                 ResolvedPlayer resolved = resolvePlayer(playerName);
                 HypixelData hypixel = null;
                 String error = null;
-                if (!configuredApiKey.isEmpty()) {
-                    try {
-                        hypixel = fetchHypixel(resolved.uuid(), configuredApiKey);
-                        if (hypixel == null) error = "No selected SkyBlock profile is available.";
-                    } catch (IOException e) {
-                        error = "Hypixel power data unavailable: " + messageOf(e);
-                    }
-                } else {
-                    error = "Hypixel API key is blank; power fields are unavailable.";
+                try {
+                    hypixel = fetchHypixel(resolved.uuid());
+                    if (hypixel == null) error = "No selected SkyBlock profile is available.";
+                } catch (IOException e) {
+                    error = "Hypixel power data unavailable: " + messageOf(e);
                 }
-
                 String powerMessage = powerTestMessage(
                         resolved.name(),
                         hypixel == null ? null : hypixel.magicalPower(),
@@ -175,14 +169,11 @@ public final class DungeonStatsChecker {
         fetchStats(joiningPlayer, true, SudConfig.sendStatsToParty);
     }
 
-    private static StatsResult loadStats(String playerName, String apiKey)
+    private static StatsResult loadStats(String playerName)
             throws IOException, InterruptedException {
-        if (apiKey.isEmpty()) {
-            throw new IOException("Hypixel API key is not configured. Set it in /sud -> Dungeon Stats Settings.");
-        }
         ResolvedPlayer player = resolvePlayer(playerName);
         Floor floor = selectedFloor();
-        HypixelData hypixel = fetchHypixel(player.uuid(), apiKey);
+        HypixelData hypixel = fetchHypixel(player.uuid());
         if (hypixel == null) {
             throw new IOException("No selected SkyBlock profile is available.");
         }
@@ -213,7 +204,7 @@ public final class DungeonStatsChecker {
         IOException mojangFailure;
         try {
             JsonObject profile = parseObject(httpGet(
-                    "https://api.mojang.com/users/profiles/minecraft/" + endpointName, null, "Mojang"
+                    "https://api.mojang.com/users/profiles/minecraft/" + endpointName, "Mojang"
             ));
             UUID uuid = normalizeUuid(stringAt(profile, "id"));
             return new ResolvedPlayer(uuid, stringAt(profile, "name", safeName));
@@ -224,7 +215,7 @@ public final class DungeonStatsChecker {
 
         try {
             JsonObject profile = parseObject(httpGet(
-                    "https://api.ashcon.app/mojang/v2/user/" + endpointName, null, "Ashcon"
+                    "https://api.ashcon.app/mojang/v2/user/" + endpointName, "Ashcon"
             ));
             UUID uuid = normalizeUuid(stringAt(profile, "uuid"));
             return new ResolvedPlayer(uuid, stringAt(profile, "username", safeName));
@@ -234,11 +225,11 @@ public final class DungeonStatsChecker {
         }
     }
 
-    private static HypixelData fetchHypixel(UUID uuid, String apiKey)
+    private static HypixelData fetchHypixel(UUID uuid)
             throws IOException, InterruptedException {
-        String endpoint = "https://api.hypixel.net/v2/skyblock/profiles?uuid="
+        String endpoint = HYPIXEL_PROXY_URL + "/profiles?uuid="
                 + uuid.toString().replace("-", "");
-        JsonObject response = parseObject(httpGet(endpoint, apiKey, "Hypixel"));
+        JsonObject response = parseObject(httpGet(endpoint, "SudAddons Proxy"));
         if (!booleanAt(response, "success", true)) {
             throw new IOException(stringAt(response, "cause", stringAt(response, "message", "Hypixel API error.")));
         }
@@ -269,7 +260,7 @@ public final class DungeonStatsChecker {
         Long secrets = longAt(dungeons, "secrets");
         if (secrets == null) {
             try {
-                secrets = fetchPlayerSecrets(uuid, apiKey);
+                secrets = fetchPlayerSecrets(uuid);
             } catch (IOException e) {
                 debug("Hypixel player secrets unavailable for " + uuid + ": " + messageOf(e));
             }
@@ -293,11 +284,11 @@ public final class DungeonStatsChecker {
         return new HypixelData(cataXp, secrets, runs, pb, skyblockLevel, magicalPower, selectedPower, tunings);
     }
 
-    private static Long fetchPlayerSecrets(UUID uuid, String apiKey)
+    private static Long fetchPlayerSecrets(UUID uuid)
             throws IOException, InterruptedException {
-        String endpoint = "https://api.hypixel.net/v2/player?uuid="
+        String endpoint = HYPIXEL_PROXY_URL + "/player?uuid="
                 + uuid.toString().replace("-", "");
-        JsonObject response = parseObject(httpGet(endpoint, apiKey, "Hypixel"));
+        JsonObject response = parseObject(httpGet(endpoint, "SudAddons Proxy"));
         if (!booleanAt(response, "success", true)) {
             throw new IOException(stringAt(response, "cause", stringAt(response, "message", "Hypixel API error.")));
         }
@@ -306,14 +297,13 @@ public final class DungeonStatsChecker {
         return longAt(achievements, "skyblock_treasure_hunter");
     }
 
-    private static String httpGet(String url, String apiKey, String source)
+    private static String httpGet(String url, String source)
             throws IOException, InterruptedException {
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(20))
                 .header("Accept", "application/json")
                 .header("User-Agent", USER_AGENT)
                 .GET();
-        if (apiKey != null && !apiKey.isBlank()) request.header("API-Key", apiKey);
         HttpResponse<String> response = HTTP.send(
                 request.build(),
                 HttpResponse.BodyHandlers.ofString(java.nio.charset.StandardCharsets.UTF_8)
