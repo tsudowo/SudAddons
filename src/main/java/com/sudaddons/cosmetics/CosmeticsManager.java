@@ -7,6 +7,7 @@ import com.sudaddons.config.SudConfig;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,15 +23,22 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class CosmeticsManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(CosmeticsManager.class);
@@ -43,6 +51,12 @@ public final class CosmeticsManager {
     private static final long MANUAL_REFRESH_COOLDOWN_NANOS = Duration.ofMinutes(5).toNanos();
     private static final AtomicReference<Map<UUID, Cosmetic>> COSMETICS =
             new AtomicReference<>(Map.of());
+    private static final AtomicReference<Map<String, UUID>> NAME_TO_UUID =
+            new AtomicReference<>(Map.of());
+    private static final AtomicReference<Pattern> COSMETIC_NAME_PATTERN =
+            new AtomicReference<>(null);
+    private static final Set<UUID> LOOKUP_REQUESTED = ConcurrentHashMap.newKeySet();
+    private static final Object NAME_INDEX_LOCK = new Object();
     private static final AtomicBoolean REFRESH_IN_PROGRESS = new AtomicBoolean();
     private static final AtomicBoolean INITIALIZED = new AtomicBoolean();
     private static final AtomicBoolean HAS_VALID_CACHE = new AtomicBoolean();
@@ -83,13 +97,18 @@ public final class CosmeticsManager {
     }
 
     public static Component buildName(String text, Cosmetic cosmetic, long nowMillis) {
-        if (cosmetic == null) return Component.literal(text);
+        return buildName(text, cosmetic, nowMillis, Style.EMPTY);
+    }
+
+    public static Component buildName(String text, Cosmetic cosmetic, long nowMillis, Style baseStyle) {
+        Style safeStyle = baseStyle == null ? Style.EMPTY : baseStyle;
+        if (cosmetic == null) return Component.literal(text).withStyle(safeStyle);
         String safeText = text == null ? "" : text;
         boolean rainbow = cosmetic.nameMode() == NameMode.RAINBOW
                 || (cosmetic.nameMode() == NameMode.STATIC && cosmetic.rainbow());
         if (cosmetic.nameMode() == NameMode.STATIC && !rainbow) {
             return Component.literal(safeText).withStyle(
-                    style -> style.withColor(TextColor.fromRgb(cosmetic.nameColor())));
+                    safeStyle.withColor(TextColor.fromRgb(cosmetic.nameColor())));
         }
 
         MutableComponent result = Component.empty();
@@ -101,11 +120,178 @@ public final class CosmeticsManager {
                     ? waveColor(cosmetic, index, nowMillis)
                     : rainbowColor(index, nowMillis);
             result.append(Component.literal(character)
-                    .withStyle(style -> style.withColor(TextColor.fromRgb(rgb))));
+                    .withStyle(safeStyle.withColor(TextColor.fromRgb(rgb))));
             offset += Character.charCount(codePoint);
             index++;
         }
         return result;
+    }
+
+    public static void recordPlayer(UUID uuid, String username) {
+        if (uuid == null || username == null || username.isBlank()) return;
+        if (!COSMETICS.get().containsKey(uuid)) return;
+        String lower = username.trim().toLowerCase(Locale.ROOT);
+        if (lower.isEmpty()) return;
+        Map<String, UUID> current = NAME_TO_UUID.get();
+        if (uuid.equals(current.get(lower))) return;
+        synchronized (NAME_INDEX_LOCK) {
+            Map<String, UUID> updated = new HashMap<>(NAME_TO_UUID.get());
+            updated.entrySet().removeIf(entry -> uuid.equals(entry.getValue()) && !entry.getKey().equals(lower));
+            updated.put(lower, uuid);
+            updateNameIndexLocked(updated);
+        }
+    }
+
+    public static Component applyNameCosmetics(Component component, long nowMillis) {
+        if (component == null) return null;
+        Map<UUID, Cosmetic> cosmetics = COSMETICS.get();
+        if (cosmetics.isEmpty()) return component;
+        Pattern pattern = COSMETIC_NAME_PATTERN.get();
+        if (pattern == null) return component;
+        Map<String, UUID> nameToUuid = NAME_TO_UUID.get();
+        if (nameToUuid.isEmpty()) return component;
+        if (!pattern.matcher(component.getString()).find()) return component;
+        return replaceMatches(component, pattern, matched -> {
+            UUID uuid = nameToUuid.get(matched.toLowerCase(Locale.ROOT));
+            return uuid == null ? null : cosmetics.get(uuid);
+        }, nowMillis);
+    }
+
+    public static Component applyNameCosmeticsForPlayer(
+            UUID uuid,
+            String username,
+            Component component,
+            long nowMillis
+    ) {
+        if (component == null) return null;
+        recordPlayer(uuid, username);
+        Cosmetic cosmetic = get(uuid);
+        if (cosmetic != null && username != null && !username.isBlank()) {
+            String trimmed = username.trim();
+            Pattern singlePattern = Pattern.compile(
+                    "(?<![A-Za-z0-9_])" + Pattern.quote(trimmed) + "(?![A-Za-z0-9_])",
+                    Pattern.CASE_INSENSITIVE
+            );
+            component = replaceMatches(component, singlePattern, matched -> cosmetic, nowMillis);
+        }
+        return applyNameCosmetics(component, nowMillis);
+    }
+
+    private static Component replaceMatches(
+            Component component,
+            Pattern pattern,
+            java.util.function.Function<String, Cosmetic> cosmeticLookup,
+            long nowMillis
+    ) {
+        MutableComponent result = Component.empty();
+        boolean[] replaced = {false};
+        component.visit((style, text) -> {
+            if (text == null || text.isEmpty()) return Optional.empty();
+            Matcher matcher = pattern.matcher(text);
+            int lastEnd = 0;
+            LegacyFormat format = new LegacyFormat();
+            boolean spanReplaced = false;
+            while (matcher.find()) {
+                String matched = matcher.group();
+                Cosmetic cosmetic = cosmeticLookup.apply(matched);
+                if (cosmetic == null) continue;
+                String before = text.substring(lastEnd, matcher.start());
+                if (!before.isEmpty()) {
+                    result.append(Component.literal(format.restorePrefix(spanReplaced) + before).withStyle(style));
+                }
+                format.scan(before);
+                String displayText = cosmetic.nameOverride() == null
+                        ? matched
+                        : stripLegacyCodes(cosmetic.nameOverride());
+                Style nameStyle = format.applyToStyle(style);
+                result.append(buildName(displayText, cosmetic, nowMillis, nameStyle));
+                format.scan(matched);
+                lastEnd = matcher.end();
+                spanReplaced = true;
+                replaced[0] = true;
+            }
+            if (!spanReplaced) {
+                result.append(Component.literal(text).withStyle(style));
+            } else if (lastEnd < text.length()) {
+                String tail = text.substring(lastEnd);
+                result.append(Component.literal(format.restorePrefix(true) + tail).withStyle(style));
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        return replaced[0] ? result : component;
+    }
+
+    private static void onCosmeticsUpdated(Map<UUID, Cosmetic> parsed) {
+        COSMETICS.set(parsed);
+        synchronized (NAME_INDEX_LOCK) {
+            Map<String, UUID> filtered = new HashMap<>();
+            for (Map.Entry<String, UUID> entry : NAME_TO_UUID.get().entrySet()) {
+                if (parsed.containsKey(entry.getValue())) {
+                    filtered.put(entry.getKey(), entry.getValue());
+                }
+            }
+            updateNameIndexLocked(filtered);
+        }
+        scheduleUsernameLookups(parsed.keySet());
+    }
+
+    private static void updateNameIndexLocked(Map<String, UUID> nameToUuid) {
+        Map<String, UUID> immutable = Map.copyOf(nameToUuid);
+        NAME_TO_UUID.set(immutable);
+        if (immutable.isEmpty()) {
+            COSMETIC_NAME_PATTERN.set(null);
+            return;
+        }
+        List<String> names = new ArrayList<>(immutable.keySet());
+        names.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        StringBuilder regex = new StringBuilder("(?<![A-Za-z0-9_])(?:");
+        for (int i = 0; i < names.size(); i++) {
+            if (i > 0) regex.append('|');
+            regex.append(Pattern.quote(names.get(i)));
+        }
+        regex.append(")(?![A-Za-z0-9_])");
+        COSMETIC_NAME_PATTERN.set(Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE));
+    }
+
+    private static void scheduleUsernameLookups(Set<UUID> uuids) {
+        for (UUID uuid : uuids) {
+            if (!LOOKUP_REQUESTED.add(uuid)) continue;
+            EXECUTOR.execute(() -> resolveUsername(uuid));
+        }
+    }
+
+    private static void resolveUsername(UUID uuid) {
+        try {
+            String endpoint = "https://sessionserver.mojang.com/session/minecraft/profile/"
+                    + uuid.toString().replace("-", "");
+            HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "SudAddons-Cosmetics")
+                    .GET()
+                    .build();
+            HttpResponse<String> response = HTTP.send(
+                    request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+            );
+            if (response.statusCode() != 200) {
+                LOOKUP_REQUESTED.remove(uuid);
+                return;
+            }
+            JsonElement parsed = JsonParser.parseString(response.body());
+            if (!parsed.isJsonObject()) return;
+            String name = stringValue(parsed.getAsJsonObject(), "name", null);
+            if (name != null && !name.isBlank()) {
+                recordPlayer(uuid, name);
+                LOGGER.debug("Resolved cosmetic username {} -> {}", uuid, name);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOOKUP_REQUESTED.remove(uuid);
+        } catch (IOException | RuntimeException e) {
+            LOOKUP_REQUESTED.remove(uuid);
+            LOGGER.debug("Could not resolve cosmetic username for {}: {}", uuid, e.getMessage());
+        }
     }
 
     public static String stripLegacyCodes(String text) {
@@ -132,7 +318,7 @@ public final class CosmeticsManager {
         if (!Files.isRegularFile(CACHE_PATH)) return;
         try {
             String payload = Files.readString(CACHE_PATH, StandardCharsets.UTF_8);
-            COSMETICS.set(parse(payload));
+            onCosmeticsUpdated(parse(payload));
             HAS_VALID_CACHE.set(true);
             LOGGER.info("Loaded cached cosmetics for {} players.", COSMETICS.get().size());
         } catch (IOException | RuntimeException e) {
@@ -173,7 +359,7 @@ public final class CosmeticsManager {
             }
 
             Map<UUID, Cosmetic> parsed = parse(response.body());
-            COSMETICS.set(parsed);
+            onCosmeticsUpdated(parsed);
             boolean payloadPersisted = false;
             try {
                 persistPayload(response.body());
@@ -380,6 +566,68 @@ public final class CosmeticsManager {
             Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
             Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    private static final class LegacyFormat {
+        private char color = 0;
+        private boolean bold;
+        private boolean italic;
+        private boolean underlined;
+        private boolean strikethrough;
+        private boolean obfuscated;
+
+        void scan(String text) {
+            for (int i = 0; i < text.length() - 1; i++) {
+                if (text.charAt(i) != '§') continue;
+                char code = Character.toLowerCase(text.charAt(i + 1));
+                if ((code >= '0' && code <= '9') || (code >= 'a' && code <= 'f')) {
+                    color = code;
+                    bold = italic = underlined = strikethrough = obfuscated = false;
+                    i++;
+                } else if (code == 'r') {
+                    color = 0;
+                    bold = italic = underlined = strikethrough = obfuscated = false;
+                    i++;
+                } else if (code == 'l') {
+                    bold = true;
+                    i++;
+                } else if (code == 'o') {
+                    italic = true;
+                    i++;
+                } else if (code == 'n') {
+                    underlined = true;
+                    i++;
+                } else if (code == 'm') {
+                    strikethrough = true;
+                    i++;
+                } else if (code == 'k') {
+                    obfuscated = true;
+                    i++;
+                }
+            }
+        }
+
+        Style applyToStyle(Style base) {
+            Style result = base;
+            if (bold) result = result.withBold(true);
+            if (italic) result = result.withItalic(true);
+            if (underlined) result = result.withUnderlined(true);
+            if (strikethrough) result = result.withStrikethrough(true);
+            if (obfuscated) result = result.withObfuscated(true);
+            return result;
+        }
+
+        String restorePrefix(boolean afterReplacement) {
+            if (!afterReplacement) return "";
+            StringBuilder sb = new StringBuilder();
+            if (color != 0) sb.append('§').append(color);
+            if (bold) sb.append("§l");
+            if (italic) sb.append("§o");
+            if (underlined) sb.append("§n");
+            if (strikethrough) sb.append("§m");
+            if (obfuscated) sb.append("§k");
+            return sb.toString();
         }
     }
 

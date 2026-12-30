@@ -39,8 +39,11 @@ public abstract class AvatarRendererMixin {
 
         CosmeticsManager.Cosmetic cosmetic = CosmeticsManager.get(player.getUUID());
         if (cosmetic == null) return;
+        String username = player.getGameProfile().name();
+        CosmeticsManager.recordPlayer(player.getUUID(), username);
 
         cosmeticState.sudaddons$setCosmetic(cosmetic);
+        long now = System.currentTimeMillis();
         if (state.nameTag == null
                 && entity == minecraft.getCameraEntity()
                 && !minecraft.options.getCameraType().isFirstPerson()
@@ -53,10 +56,16 @@ public abstract class AvatarRendererMixin {
                     EntityAttachment.NAME_TAG, 0, player.getYRot(partialTick));
         }
         if (state.nameTag != null) {
-            String name = cosmetic.nameOverride() == null
-                    ? state.nameTag.getString()
-                    : CosmeticsManager.stripLegacyCodes(cosmetic.nameOverride());
-            state.nameTag = CosmeticsManager.buildName(name, cosmetic, System.currentTimeMillis());
+            net.minecraft.network.chat.Component updated = CosmeticsManager.applyNameCosmeticsForPlayer(
+                    player.getUUID(), username, state.nameTag, now);
+            if (updated == state.nameTag) {
+                String name = cosmetic.nameOverride() == null
+                        ? state.nameTag.getString()
+                        : CosmeticsManager.stripLegacyCodes(cosmetic.nameOverride());
+                state.nameTag = CosmeticsManager.buildName(name, cosmetic, now);
+            } else {
+                state.nameTag = updated;
+            }
         }
         double visualHeightScale = cosmetic.scale() * cosmetic.heightScale();
         if (visualHeightScale != 1.0 && state.nameTagAttachment != null) {

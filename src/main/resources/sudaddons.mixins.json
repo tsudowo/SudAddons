@@ -5,7 +5,12 @@
   "client": [
     "ClientPacketListenerMixin",
     "AvatarRenderStateMixin",
-    "AvatarRendererMixin"
+    "AvatarRendererMixin",
+    "PlayerTabOverlayMixin",
+    "ChatComponentMixin",
+    "PlayerMixin",
+    "EntityRendererMixin",
+    "HudMixin"
   ],
   "injectors": {
     "defaultRequire": 1
