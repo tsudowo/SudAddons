@@ -19,6 +19,8 @@ public final class SudConfig {
     public static String githubToken = "";
     public static String githubRepoOwner = "tsudowo";
     public static String githubRepoName = "SudAddons";
+    public static String cosmeticsRawUrl =
+            "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json";
     public static boolean rendHelperEnabled = true;
     public static boolean hudEnabled = true;
     public static boolean devDummyMode = false;
@@ -45,6 +47,11 @@ public final class SudConfig {
             githubToken = props.getProperty("githubToken", "").trim();
             githubRepoOwner = props.getProperty("githubRepoOwner", "tsudowo").trim();
             githubRepoName = props.getProperty("githubRepoName", "SudAddons").trim();
+            cosmeticsRawUrl = props.getProperty("cosmeticsRawUrl",
+                    "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json").trim();
+            if (cosmeticsRawUrl.isBlank()) {
+                cosmeticsRawUrl = "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json";
+            }
             rendHelperEnabled = Boolean.parseBoolean(props.getProperty("rendHelperEnabled", "true"));
             hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
             devDummyMode = Boolean.parseBoolean(props.getProperty("devDummyMode", "false"));
@@ -67,6 +74,9 @@ public final class SudConfig {
         props.setProperty("githubToken", githubToken == null ? "" : githubToken);
         props.setProperty("githubRepoOwner", githubRepoOwner == null ? "tsudowo" : githubRepoOwner);
         props.setProperty("githubRepoName", githubRepoName == null ? "SudAddons" : githubRepoName);
+        props.setProperty("cosmeticsRawUrl", cosmeticsRawUrl == null
+                ? "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json"
+                : cosmeticsRawUrl);
         props.setProperty("rendHelperEnabled", String.valueOf(rendHelperEnabled));
         props.setProperty("hudEnabled", String.valueOf(hudEnabled));
         props.setProperty("devDummyMode", String.valueOf(devDummyMode));

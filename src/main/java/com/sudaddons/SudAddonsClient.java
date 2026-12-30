@@ -2,6 +2,7 @@ package com.sudaddons;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.sudaddons.config.SudConfig;
+import com.sudaddons.cosmetics.CosmeticsManager;
 import com.sudaddons.hud.HudEditScreen;
 import com.sudaddons.hud.SudConfigScreen;
 import com.sudaddons.hud.SudHudRenderer;
@@ -25,6 +26,7 @@ public class SudAddonsClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         SudConfig.load();
+        CosmeticsManager.initialize();
         ReleaseUpdateChecker.checkForUpdates();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client ->
                 ReleaseUpdateChecker.applyStagedUpdateOnClose());
@@ -97,6 +99,17 @@ public class SudAddonsClient implements ClientModInitializer {
                                 : "§6SudAddons§7: An update check is already in progress."));
                         return started ? 1 : 0;
                     }))
+                    .then(ClientCommands.literal("cosmetics")
+                            .then(ClientCommands.literal("refresh").executes(ctx -> {
+                                CosmeticsManager.RefreshResult result = CosmeticsManager.refreshManually();
+                                String message = switch (result) {
+                                    case STARTED -> "§6SudAddons§7: Refreshing player cosmetics...";
+                                    case IN_PROGRESS -> "§6SudAddons§7: A cosmetics refresh is already in progress.";
+                                    case COOLDOWN -> "§6SudAddons§7: Manual cosmetics refresh is on cooldown.";
+                                };
+                                ctx.getSource().sendFeedback(Component.literal(message));
+                                return result == CosmeticsManager.RefreshResult.STARTED ? 1 : 0;
+                            })))
                     .then(ClientCommands.literal("hud").executes(ctx -> {
                         openHudEditorNextTick = true;
                         return 1;
