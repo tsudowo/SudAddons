@@ -191,7 +191,8 @@ public final class DungeonStatsChecker {
         debug("Hypixel stats for " + player.name() + ": cataXp=" + cataXp
                 + ", secrets=" + hypixel.secrets()
                 + ", runs=" + hypixel.runs()
-                + ", pb=" + hypixel.pb());
+                + ", pb=" + hypixel.pb()
+                + ", mp=" + hypixel.magicalPower());
         return new StatsResult(
                 player.name(),
                 hypixel.skyblockLevel(),
@@ -283,7 +284,10 @@ public final class DungeonStatsChecker {
         if (levelingExperience != null) skyblockLevel = (int) (levelingExperience / 100);
 
         JsonObject accessoryStorage = objectAt(member, "accessory_bag_storage");
-        Long magicalPower = longAt(accessoryStorage, "magical_power");
+        Long magicalPower = longAt(accessoryStorage, "highest_magical_power");
+        if (magicalPower == null) {
+            magicalPower = longAt(accessoryStorage, "magical_power");
+        }
         String selectedPower = stringAt(accessoryStorage, "selected_power");
         String tunings = readTunings(objectAt(objectAt(accessoryStorage, "tuning"), "slot_0"));
         return new HypixelData(cataXp, secrets, runs, pb, skyblockLevel, magicalPower, selectedPower, tunings);
@@ -475,9 +479,10 @@ public final class DungeonStatsChecker {
             player.sendSystemMessage(LegacyChatFormatter.parse(
                     "&bSecrets: &f" + result.secrets() + "&8 (&f" + average + "/run&8)"));
         }
-        if (SudConfig.showMagicalPower && result.magicalPower() != null) {
+        if (SudConfig.showMagicalPower) {
+            String mp = result.magicalPower() == null ? "N/A" : String.valueOf(result.magicalPower());
             player.sendSystemMessage(LegacyChatFormatter.parse(
-                    formatStatsLine("&d", "Magical Power", String.valueOf(result.magicalPower()))));
+                    formatStatsLine("&d", "Magical Power", mp)));
         }
 
         MutableComponent copy = LegacyChatFormatter.parse("&7&l[Copy]");

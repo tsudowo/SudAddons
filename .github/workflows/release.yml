@@ -1,0 +1,40 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write # Needed so the action can create tags and releases
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(grep '^mod_version=' gradle.properties | cut -d'=' -f2 | tr -d '\r')
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "ver=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build jar
+        run: ./gradlew build --no-daemon
+
+      - name: Create Release and Tag (if new)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! git rev-parse "${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            gh release create "${{ steps.version.outputs.tag }}" build/libs/*.jar \
+              --title "SudAddons ${{ steps.version.outputs.ver }}" \
+              --generate-notes
+          else
+            echo "Tag ${{ steps.version.outputs.tag }} already exists, skipping release."
+          fi
