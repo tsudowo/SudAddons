@@ -1,6 +1,7 @@
 package com.sudaddons.hud;
 
 import com.sudaddons.config.SudConfig;
+import com.sudaddons.stats.DungeonStatsSettingsScreen;
 import com.sudaddons.rend.RendTracker;
 import com.sudaddons.updater.ReleaseUpdateChecker;
 import net.fabricmc.loader.api.FabricLoader;
@@ -12,7 +13,7 @@ import net.minecraft.network.chat.Component;
 
 public class SudConfigScreen extends Screen {
     private static final int PANEL_WIDTH = 250;
-    private static final int PANEL_HEIGHT = 238;
+    private static final int PANEL_HEIGHT = 284;
     private static final int ROW_HEIGHT = 22;
     private static final int ROW_GAP = 4;
 
@@ -61,7 +62,8 @@ public class SudConfigScreen extends Screen {
         drawToggleRow(graphics, mouseX, mouseY, 4, "AUTO UPDATE RELEASES",
                 SudConfig.autoUpdateFromReleases);
         drawActionRow(graphics, mouseX, mouseY, 5, "EDIT HUD POSITION / SIZE");
-        drawActionRow(graphics, mouseX, mouseY, 6, "DONE");
+        drawActionRow(graphics, mouseX, mouseY, 6, "DUNGEON STATS SETTINGS");
+        drawActionRow(graphics, mouseX, mouseY, 7, "DONE");
     }
 
     @Override
@@ -70,7 +72,7 @@ public class SudConfigScreen extends Screen {
             return super.mouseClicked(event, doubleClick);
         }
 
-        for (int row = 0; row < 7; row++) {
+        for (int row = 0; row < 8; row++) {
             if (!isInsideRow(event.x(), event.y(), row)) continue;
             switch (row) {
                 case 0 -> {
@@ -98,7 +100,8 @@ public class SudConfigScreen extends Screen {
                     }
                 }
                 case 5 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
-                case 6 -> this.onClose();
+                case 6 -> Minecraft.getInstance().gui.setScreen(new DungeonStatsSettingsScreen(this));
+                case 7 -> this.onClose();
                 default -> throw new IllegalStateException("Unexpected settings row: " + row);
             }
             if (row < 5) SudConfig.save();

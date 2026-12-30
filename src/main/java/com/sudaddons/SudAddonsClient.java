@@ -1,12 +1,14 @@
 package com.sudaddons;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import com.sudaddons.config.SudConfig;
 import com.sudaddons.cosmetics.CosmeticsManager;
 import com.sudaddons.hud.HudEditScreen;
 import com.sudaddons.hud.SudConfigScreen;
 import com.sudaddons.hud.SudHudRenderer;
 import com.sudaddons.rend.RendTracker;
+import com.sudaddons.stats.DungeonStatsChecker;
 import com.sudaddons.updater.ReleaseUpdateChecker;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -40,6 +42,7 @@ public class SudAddonsClient implements ClientModInitializer {
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (!overlay) {
                 RendTracker.onChatMessage(message);
+                DungeonStatsChecker.onIncomingGameChat(message);
             }
         });
 
@@ -132,6 +135,54 @@ public class SudAddonsClient implements ClientModInitializer {
                                 "§6SudAddons§7: Debug chat " + (SudConfig.debugChat ? "§aON" : "§cOFF") + "§7."));
                         return 1;
                     })));
+            dispatcher.register(ClientCommands.literal("dungeonstats")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Component.literal(
+                                "§6[SudAddons] §cUsage: /dungeonstats <playerName>"));
+                        return 0;
+                    })
+                    .then(ClientCommands.argument("playerName", StringArgumentType.word())
+                            .executes(ctx -> {
+                                DungeonStatsChecker.fetchStats(
+                                        StringArgumentType.getString(ctx, "playerName"), true, false);
+                                return 1;
+                            })));
+            dispatcher.register(ClientCommands.literal("ds")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Component.literal(
+                                "§6[SudAddons] §cUsage: /dungeonstats <playerName>"));
+                        return 0;
+                    })
+                    .then(ClientCommands.argument("playerName", StringArgumentType.word())
+                            .executes(ctx -> {
+                                DungeonStatsChecker.fetchStats(
+                                        StringArgumentType.getString(ctx, "playerName"), true, false);
+                                return 1;
+                            })));
+            dispatcher.register(ClientCommands.literal("powertest")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Component.literal(
+                                "§6[SudAddons] §cUsage: /powertest <playerName>"));
+                        return 0;
+                    })
+                    .then(ClientCommands.argument("playerName", StringArgumentType.word())
+                            .executes(ctx -> {
+                                DungeonStatsChecker.fetchPowerTest(
+                                        StringArgumentType.getString(ctx, "playerName"), false);
+                                return 1;
+                            })));
+            dispatcher.register(ClientCommands.literal("ptest")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Component.literal(
+                                "§6[SudAddons] §cUsage: /powertest <playerName>"));
+                        return 0;
+                    })
+                    .then(ClientCommands.argument("playerName", StringArgumentType.word())
+                            .executes(ctx -> {
+                                DungeonStatsChecker.fetchPowerTest(
+                                        StringArgumentType.getString(ctx, "playerName"), false);
+                                return 1;
+                            })));
         });
     }
 }

@@ -28,6 +28,15 @@ public final class SudConfig {
     public static boolean hudEnabled = true;
     public static boolean devDummyMode = false;
     public static boolean debugChat = false;
+    public static String hypixelApiKey = "";
+    public static boolean statsDebugMode = false;
+    public static boolean statsOnPartyJoin = true;
+    public static boolean sendStatsToParty = true;
+    public static boolean showCataLevel = true;
+    public static boolean showSPlusPb = true;
+    public static String selectedDungeonFloor = "M7";
+    public static boolean showSecrets = true;
+    public static boolean showMagicalPower = true;
     public static double pullBackboneRatio = 0.5;
     public static double backboneFinalDamageRatio = 0.5;
     public static int pullGroupingWindowMs = 350;
@@ -60,6 +69,15 @@ public final class SudConfig {
             hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
             devDummyMode = Boolean.parseBoolean(props.getProperty("devDummyMode", "false"));
             debugChat = Boolean.parseBoolean(props.getProperty("debugChat", "false"));
+            hypixelApiKey = props.getProperty("hypixelApiKey", "").trim();
+            statsDebugMode = Boolean.parseBoolean(props.getProperty("statsDebugMode", "false"));
+            statsOnPartyJoin = Boolean.parseBoolean(props.getProperty("statsOnPartyJoin", "true"));
+            sendStatsToParty = Boolean.parseBoolean(props.getProperty("sendStatsToParty", "true"));
+            showCataLevel = Boolean.parseBoolean(props.getProperty("showCataLevel", "true"));
+            showSPlusPb = Boolean.parseBoolean(props.getProperty("showSPlusPb", "true"));
+            selectedDungeonFloor = parseDungeonFloor(props.getProperty("selectedDungeonFloor", "M7"));
+            showSecrets = Boolean.parseBoolean(props.getProperty("showSecrets", "true"));
+            showMagicalPower = Boolean.parseBoolean(props.getProperty("showMagicalPower", "true"));
             pullBackboneRatio = parsePositiveDouble(props.getProperty("pullBackboneRatio"), 0.5);
             backboneFinalDamageRatio = parsePositiveDouble(
                     props.getProperty("backboneFinalDamageRatio"), 0.5);
@@ -83,6 +101,15 @@ public final class SudConfig {
         props.setProperty("hudEnabled", String.valueOf(hudEnabled));
         props.setProperty("devDummyMode", String.valueOf(devDummyMode));
         props.setProperty("debugChat", String.valueOf(debugChat));
+        props.setProperty("hypixelApiKey", hypixelApiKey == null ? "" : hypixelApiKey);
+        props.setProperty("statsDebugMode", String.valueOf(statsDebugMode));
+        props.setProperty("statsOnPartyJoin", String.valueOf(statsOnPartyJoin));
+        props.setProperty("sendStatsToParty", String.valueOf(sendStatsToParty));
+        props.setProperty("showCataLevel", String.valueOf(showCataLevel));
+        props.setProperty("showSPlusPb", String.valueOf(showSPlusPb));
+        props.setProperty("selectedDungeonFloor", parseDungeonFloor(selectedDungeonFloor));
+        props.setProperty("showSecrets", String.valueOf(showSecrets));
+        props.setProperty("showMagicalPower", String.valueOf(showMagicalPower));
         props.setProperty("pullBackboneRatio", String.valueOf(pullBackboneRatio));
         props.setProperty("backboneFinalDamageRatio", String.valueOf(backboneFinalDamageRatio));
         props.setProperty("pullGroupingWindowMs", String.valueOf(pullGroupingWindowMs));
@@ -102,6 +129,14 @@ public final class SudConfig {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    private static String parseDungeonFloor(String floor) {
+        if (floor == null) return "M7";
+        return switch (floor.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "F7", "M4", "M5", "M6", "M7" -> floor.trim().toUpperCase(java.util.Locale.ROOT);
+            default -> "M7";
+        };
     }
 
     private static double parseScale(String val, double fallback) {
