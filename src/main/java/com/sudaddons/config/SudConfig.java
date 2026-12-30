@@ -40,6 +40,11 @@ public final class SudConfig {
     public static double pullBackboneRatio = 0.5;
     public static double backboneFinalDamageRatio = 0.5;
     public static int pullGroupingWindowMs = 350;
+    public static boolean etherwarpPreLookEnabled = true;
+    public static double etherwarpSafetyMargin = 1.5;
+    public static double etherwarpMaxRange = 61.0;
+    public static int etherwarpSearchRadius = 18;
+    public static String kuudraPreSpot = "AUTO";
 
     private SudConfig() {}
 
@@ -83,6 +88,16 @@ public final class SudConfig {
                     props.getProperty("backboneFinalDamageRatio"), 0.5);
             pullGroupingWindowMs = Math.max(100, Math.min(1000,
                     parseInt(props.getProperty("pullGroupingWindowMs"), 350)));
+            etherwarpPreLookEnabled = Boolean.parseBoolean(
+                    props.getProperty("etherwarpPreLookEnabled", "true"));
+            etherwarpSafetyMargin = Math.max(0.0, Math.min(15.0,
+                    parseNonNegativeDouble(props.getProperty("etherwarpSafetyMargin"), 1.5)));
+            etherwarpMaxRange = Math.max(1.0, Math.min(128.0,
+                    parsePositiveDouble(props.getProperty("etherwarpMaxRange"), 61.0)));
+            etherwarpSearchRadius = Math.max(1, Math.min(32,
+                    parseInt(props.getProperty("etherwarpSearchRadius"), 18)));
+            kuudraPreSpot = props.getProperty("kuudraPreSpot", "AUTO").trim();
+            if (kuudraPreSpot.isBlank()) kuudraPreSpot = "AUTO";
         } catch (IOException ignored) {
         }
     }
@@ -113,6 +128,11 @@ public final class SudConfig {
         props.setProperty("pullBackboneRatio", String.valueOf(pullBackboneRatio));
         props.setProperty("backboneFinalDamageRatio", String.valueOf(backboneFinalDamageRatio));
         props.setProperty("pullGroupingWindowMs", String.valueOf(pullGroupingWindowMs));
+        props.setProperty("etherwarpPreLookEnabled", String.valueOf(etherwarpPreLookEnabled));
+        props.setProperty("etherwarpSafetyMargin", String.valueOf(etherwarpSafetyMargin));
+        props.setProperty("etherwarpMaxRange", String.valueOf(etherwarpMaxRange));
+        props.setProperty("etherwarpSearchRadius", String.valueOf(etherwarpSearchRadius));
+        props.setProperty("kuudraPreSpot", kuudraPreSpot == null || kuudraPreSpot.isBlank() ? "AUTO" : kuudraPreSpot);
         try {
             Files.createDirectories(CONFIG_PATH.getParent());
             try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
@@ -153,6 +173,16 @@ public final class SudConfig {
         try {
             double parsed = Double.parseDouble(val.trim());
             return Double.isFinite(parsed) && parsed > 0.0 ? parsed : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static double parseNonNegativeDouble(String val, double fallback) {
+        if (val == null) return fallback;
+        try {
+            double parsed = Double.parseDouble(val.trim());
+            return Double.isFinite(parsed) && parsed >= 0.0 ? parsed : fallback;
         } catch (NumberFormatException e) {
             return fallback;
         }

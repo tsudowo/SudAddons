@@ -13,7 +13,7 @@ import net.minecraft.network.chat.Component;
 
 public class SudConfigScreen extends Screen {
     private static final int PANEL_WIDTH = 250;
-    private static final int PANEL_HEIGHT = 284;
+    private static final int PANEL_HEIGHT = 310;
     private static final int ROW_HEIGHT = 22;
     private static final int ROW_GAP = 4;
 
@@ -61,9 +61,11 @@ public class SudConfigScreen extends Screen {
         drawToggleRow(graphics, mouseX, mouseY, 3, "DEBUG CHAT", SudConfig.debugChat);
         drawToggleRow(graphics, mouseX, mouseY, 4, "AUTO UPDATE RELEASES",
                 SudConfig.autoUpdateFromReleases);
-        drawActionRow(graphics, mouseX, mouseY, 5, "EDIT HUD POSITION / SIZE");
-        drawActionRow(graphics, mouseX, mouseY, 6, "DUNGEON STATS SETTINGS");
-        drawActionRow(graphics, mouseX, mouseY, 7, "DONE");
+        drawToggleRow(graphics, mouseX, mouseY, 5, "ETHERWARP PRE-LOOK",
+                SudConfig.etherwarpPreLookEnabled);
+        drawActionRow(graphics, mouseX, mouseY, 6, "EDIT HUD POSITION / SIZE");
+        drawActionRow(graphics, mouseX, mouseY, 7, "DUNGEON STATS SETTINGS");
+        drawActionRow(graphics, mouseX, mouseY, 8, "DONE");
     }
 
     @Override
@@ -72,7 +74,7 @@ public class SudConfigScreen extends Screen {
             return super.mouseClicked(event, doubleClick);
         }
 
-        for (int row = 0; row < 8; row++) {
+        for (int row = 0; row < 9; row++) {
             if (!isInsideRow(event.x(), event.y(), row)) continue;
             switch (row) {
                 case 0 -> {
@@ -99,12 +101,19 @@ public class SudConfigScreen extends Screen {
                         ReleaseUpdateChecker.checkForUpdates();
                     }
                 }
-                case 5 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
-                case 6 -> Minecraft.getInstance().gui.setScreen(new DungeonStatsSettingsScreen(this));
-                case 7 -> this.onClose();
+                case 5 -> {
+                    SudConfig.etherwarpPreLookEnabled = !SudConfig.etherwarpPreLookEnabled;
+                    if (!SudConfig.etherwarpPreLookEnabled) {
+                        com.sudaddons.kuudra.KuudraTentacleTracker.reset();
+                        com.sudaddons.kuudra.KuudraEtherwarpSolver.reset();
+                    }
+                }
+                case 6 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
+                case 7 -> Minecraft.getInstance().gui.setScreen(new DungeonStatsSettingsScreen(this));
+                case 8 -> this.onClose();
                 default -> throw new IllegalStateException("Unexpected settings row: " + row);
             }
-            if (row < 5) SudConfig.save();
+            if (row < 6) SudConfig.save();
             return true;
         }
 
@@ -149,7 +158,7 @@ public class SudConfigScreen extends Screen {
         graphics.fill(x, y, x + width, y + ROW_HEIGHT,
                 hovered ? 0x883A3444 : 0x662A2D3A);
         graphics.text(this.font, label, x + 9, y + 7,
-                row == 5 ? 0xFFCBD5E1 : 0xFFE9D5FF, true);
+                row == 6 ? 0xFFCBD5E1 : 0xFFE9D5FF, true);
     }
 
     private int rowY(int row) {

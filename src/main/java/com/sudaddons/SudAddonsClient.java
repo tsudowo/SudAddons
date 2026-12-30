@@ -1,5 +1,6 @@
 package com.sudaddons;
 
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.sudaddons.config.SudConfig;
@@ -7,6 +8,11 @@ import com.sudaddons.cosmetics.CosmeticsManager;
 import com.sudaddons.hud.HudEditScreen;
 import com.sudaddons.hud.SudConfigScreen;
 import com.sudaddons.hud.SudHudRenderer;
+import com.sudaddons.kuudra.KuudraConstants;
+import com.sudaddons.kuudra.KuudraEtherwarpRenderer;
+import com.sudaddons.kuudra.KuudraEtherwarpSolver;
+import com.sudaddons.kuudra.KuudraPhaseTracker;
+import com.sudaddons.kuudra.KuudraTentacleTracker;
 import com.sudaddons.rend.RendTracker;
 import com.sudaddons.stats.DungeonStatsChecker;
 import com.sudaddons.updater.ReleaseUpdateChecker;
@@ -29,6 +35,7 @@ public class SudAddonsClient implements ClientModInitializer {
     public void onInitializeClient() {
         SudConfig.load();
         CosmeticsManager.initialize();
+        KuudraEtherwarpRenderer.register();
         ReleaseUpdateChecker.checkForUpdates();
         ClientLifecycleEvents.CLIENT_STOPPING.register(client ->
                 ReleaseUpdateChecker.applyStagedUpdateOnClose());
@@ -43,6 +50,8 @@ public class SudAddonsClient implements ClientModInitializer {
             if (!overlay) {
                 RendTracker.onChatMessage(message);
                 DungeonStatsChecker.onIncomingGameChat(message);
+                KuudraPhaseTracker.onChatMessage(message);
+                KuudraEtherwarpSolver.onChatMessage(message);
             }
         });
 
@@ -55,6 +64,9 @@ public class SudAddonsClient implements ClientModInitializer {
                 client.gui.setScreen(new HudEditScreen());
             }
             RendTracker.tick(client);
+            KuudraPhaseTracker.tick(client);
+            KuudraTentacleTracker.tick(client);
+            KuudraEtherwarpSolver.tick(client);
             ReleaseUpdateChecker.showPendingNotice(client);
         });
 
@@ -128,6 +140,103 @@ public class SudAddonsClient implements ClientModInitializer {
                                                         "§6SudAddons§7: HUD moved to (" + SudConfig.hudX + ", " + SudConfig.hudY + ")."));
                                                 return 1;
                                             }))))
+                    .then(ClientCommands.literal("etherwarp")
+                            .executes(ctx -> {
+                                SudConfig.etherwarpPreLookEnabled = !SudConfig.etherwarpPreLookEnabled;
+                                SudConfig.save();
+                                if (!SudConfig.etherwarpPreLookEnabled) {
+                                    KuudraTentacleTracker.reset();
+                                    KuudraEtherwarpSolver.reset();
+                                }
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "§6SudAddons§7: Etherwarp Pre-Look "
+                                                + (SudConfig.etherwarpPreLookEnabled ? "§aON" : "§cOFF") + "§7."));
+                                return 1;
+                            })
+                            .then(ClientCommands.literal("margin")
+                                    .then(ClientCommands.argument("blocks", DoubleArgumentType.doubleArg(0.0, 15.0))
+                                            .executes(ctx -> {
+                                                SudConfig.etherwarpSafetyMargin =
+                                                        DoubleArgumentType.getDouble(ctx, "blocks");
+                                                SudConfig.save();
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "§6SudAddons§7: Tentacle safety margin set to §f"
+                                                                + SudConfig.etherwarpSafetyMargin + "§7."));
+                                                return 1;
+                                            })))
+                            .then(ClientCommands.literal("range")
+                                    .then(ClientCommands.argument("blocks", DoubleArgumentType.doubleArg(1.0, 128.0))
+                                            .executes(ctx -> {
+                                                SudConfig.etherwarpMaxRange =
+                                                        DoubleArgumentType.getDouble(ctx, "blocks");
+                                                SudConfig.save();
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "§6SudAddons§7: Etherwarp max range set to §f"
+                                                                + SudConfig.etherwarpMaxRange + "§7."));
+                                                return 1;
+                                            })))
+                            .then(ClientCommands.literal("spot")
+                                    .then(ClientCommands.argument("name", StringArgumentType.word())
+                                            .executes(ctx -> {
+                                                String raw = StringArgumentType.getString(ctx, "name");
+                                                if ("auto".equalsIgnoreCase(raw)) {
+                                                    SudConfig.kuudraPreSpot = "AUTO";
+                                                } else {
+                                                    KuudraConstants.SupplySpot spot =
+                                                            KuudraConstants.SupplySpot.parse(raw);
+                                                    if (spot == null) {
+                                                        ctx.getSource().sendFeedback(Component.literal(
+                                                                "§6SudAddons§7: §cUnknown spot. Use auto, triangle, x, equals, slash, shop, xcannon, or square."));
+                                                        return 0;
+                                                    }
+                                                    SudConfig.kuudraPreSpot = spot.name();
+                                                }
+                                                SudConfig.save();
+                                                KuudraEtherwarpSolver.reset();
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "§6SudAddons§7: Kuudra pre-spot set to §f"
+                                                                + SudConfig.kuudraPreSpot + "§7."));
+                                                return 1;
+                                            })))
+                            .then(ClientCommands.literal("phase")
+                                    .then(ClientCommands.argument("phase", StringArgumentType.word())
+                                            .executes(ctx -> {
+                                                String raw = StringArgumentType.getString(ctx, "phase")
+                                                        .trim().toLowerCase(java.util.Locale.ROOT);
+                                                switch (raw) {
+                                                    case "supplies" -> KuudraPhaseTracker.setManualPhase(
+                                                            KuudraPhaseTracker.Phase.SUPPLIES);
+                                                    case "kill" -> KuudraPhaseTracker.setManualPhase(
+                                                            KuudraPhaseTracker.Phase.KILL);
+                                                    case "idle", "off" -> KuudraPhaseTracker.clearManualOverride();
+                                                    default -> {
+                                                        ctx.getSource().sendFeedback(Component.literal(
+                                                                "§6SudAddons§7: §cUse supplies, kill, or idle."));
+                                                        return 0;
+                                                    }
+                                                }
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "§6SudAddons§7: Kuudra phase set to §f"
+                                                                + KuudraPhaseTracker.phase() + "§7."));
+                                                return 1;
+                                            })))
+                            .then(ClientCommands.literal("status").executes(ctx -> {
+                                KuudraTentacleTracker.TentacleSnapshot snap = KuudraTentacleTracker.snapshot();
+                                KuudraEtherwarpSolver.SolvedTarget target =
+                                        KuudraEtherwarpSolver.getCurrentTarget();
+                                String targetText = target == null
+                                        ? "none"
+                                        : target.block().toShortString()
+                                                + (target.isFallback() ? " (fallback)" : " (direct)");
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "§6SudAddons§7: Phase=§f" + KuudraPhaseTracker.phase()
+                                                + "§7, ActiveTentacles=§f" + snap.centers().size()
+                                                + "§7 (v" + snap.version() + ")"
+                                                + "§7, Target=§f" + targetText
+                                                + "§7, Margin=§f" + SudConfig.etherwarpSafetyMargin
+                                                + "§7, Spot=§f" + SudConfig.kuudraPreSpot));
+                                return 1;
+                            })))
                     .then(ClientCommands.literal("debug").executes(ctx -> {
                         SudConfig.debugChat = !SudConfig.debugChat;
                         SudConfig.save();
