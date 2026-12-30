@@ -48,11 +48,12 @@ public final class DungeonStatsChecker {
     private static final double[] CATACOMBS_XP = {
             0, 50, 125, 235, 395, 625, 955, 1425, 2095, 3045, 4385,
             6275, 8940, 12700, 17960, 25340, 35640, 50040, 70040, 97640, 135640,
-            188140, 259640, 356640, 488640, 668640, 911640, 1239640, 1685640, 2285640, 3079640,
-            4139640, 5559640, 7459640, 9959640, 13259640, 17559640, 23159640, 30359640, 39559640, 50559640,
-            63559640, 78259640, 95259640, 115559640, 141559640, 179559640, 236559640, 315559640, 424559640,
-            574559640
+            188140, 259640, 356640, 488640, 668640, 911640, 1239640, 1684640, 2284640, 3084640,
+            4149640, 5559640, 7459640, 9959640, 13259640, 17559640, 23159640, 30359640, 39559640, 51559640,
+            66559640, 85559640, 109559640, 139559640, 177559640, 225559640, 285559640, 360559640, 453559640,
+            569809640
     };
+    private static final double CATACOMBS_OVERFLOW_XP_PER_LEVEL = 200_000_000.0;
     private static final String[] SKYBLOCK_LEVEL_COLORS = {
             "&7", "&f", "&e", "&a", "&2", "&b", "&3", "&1", "&d", "&5", "&6", "&c", "&4"
     };
@@ -176,64 +177,31 @@ public final class DungeonStatsChecker {
 
     private static StatsResult loadStats(String playerName, String apiKey)
             throws IOException, InterruptedException {
+        if (apiKey.isEmpty()) {
+            throw new IOException("Hypixel API key is not configured. Set it in /sud -> Dungeon Stats Settings.");
+        }
         ResolvedPlayer player = resolvePlayer(playerName);
         Floor floor = selectedFloor();
-        JsonObject sbd = null;
-        String sbdFailure = null;
-        try {
-            String endpoint = "https://sbd.evankhell.workers.dev/player/" + player.uuid();
-            sbd = parseObject(httpGet(endpoint, null, "SBD"));
-        } catch (IOException e) {
-            sbdFailure = messageOf(e);
-            debug("SBD data unavailable for " + player.name() + ": " + sbdFailure);
+        HypixelData hypixel = fetchHypixel(player.uuid(), apiKey);
+        if (hypixel == null) {
+            throw new IOException("No selected SkyBlock profile is available.");
         }
 
-        HypixelData hypixel = null;
-        String hypixelFailure = null;
-        if (!apiKey.isEmpty()) {
-            try {
-                hypixel = fetchHypixel(player.uuid(), apiKey);
-                if (hypixel == null) hypixelFailure = "No selected SkyBlock profile is available.";
-            } catch (IOException e) {
-                hypixelFailure = messageOf(e);
-                debug("Hypixel fallback unavailable for " + player.name() + ": " + hypixelFailure);
-            }
-        }
-
-        JsonObject sbdDungeons = objectAt(sbd, "dungeons");
-        Double cataXp = numberAt(sbdDungeons, "cataxp");
-        Long secrets = longAt(sbdDungeons, "secrets");
-        Long runs = longAt(sbdDungeons, "runs");
-        String pb = readSbdPb(sbdDungeons, floor);
-        if (hypixel != null) {
-            if (cataXp == null) cataXp = hypixel.cataXp();
-            if (secrets == null) secrets = hypixel.secrets();
-            if (runs == null) runs = hypixel.runs();
-            if (pb == null) pb = hypixel.pb();
-        }
-
-        boolean dataAvailable = sbd != null || hypixel != null;
-        if (!dataAvailable) {
-            String detail = sbdFailure == null ? "SBD data was unavailable." : "SBD: " + sbdFailure + ".";
-            if (apiKey.isEmpty()) {
-                detail += " Configure a Hypixel API key for fallback data.";
-            } else if (hypixelFailure != null) {
-                detail += " Hypixel: " + hypixelFailure + ".";
-            }
-            throw new IOException(detail);
-        }
-
-        String error = hypixelFailure == null ? null : "Hypixel fallback unavailable: " + hypixelFailure;
+        Double cataXp = hypixel.cataXp();
+        debug("Hypixel stats for " + player.name() + ": cataXp=" + cataXp
+                + ", secrets=" + hypixel.secrets()
+                + ", runs=" + hypixel.runs()
+                + ", pb=" + hypixel.pb());
         return new StatsResult(
                 player.name(),
-                hypixel == null ? null : hypixel.skyblockLevel(),
+                hypixel.skyblockLevel(),
                 cataXp == null ? null : catacombsLevel(cataXp),
-                pb == null ? "N/A" : pb,
+                hypixel.pb() == null ? "N/A" : hypixel.pb(),
                 floor.name(),
-                secrets,
-                runs,
-                hypixel == null ? null : hypixel.magicalPower(),
-                error
+                hypixel.secrets(),
+                hypixel.runs(),
+                hypixel.magicalPower(),
+                null
         );
     }
 
@@ -298,6 +266,13 @@ public final class DungeonStatsChecker {
         JsonObject floorType = objectAt(dungeonTypes, floor.master() ? "master_catacombs" : "catacombs");
         Double cataXp = numberAt(catacombs, "experience");
         Long secrets = longAt(dungeons, "secrets");
+        if (secrets == null) {
+            try {
+                secrets = fetchPlayerSecrets(uuid, apiKey);
+            } catch (IOException e) {
+                debug("Hypixel player secrets unavailable for " + uuid + ": " + messageOf(e));
+            }
+        }
         Long runs = totalRuns(objectAt(dungeonTypes, "catacombs"),
                 objectAt(dungeonTypes, "master_catacombs"));
         String pb = readPbAt(objectAt(floorType, "fastest_time_s_plus"), String.valueOf(floor.number()));
@@ -312,6 +287,19 @@ public final class DungeonStatsChecker {
         String selectedPower = stringAt(accessoryStorage, "selected_power");
         String tunings = readTunings(objectAt(objectAt(accessoryStorage, "tuning"), "slot_0"));
         return new HypixelData(cataXp, secrets, runs, pb, skyblockLevel, magicalPower, selectedPower, tunings);
+    }
+
+    private static Long fetchPlayerSecrets(UUID uuid, String apiKey)
+            throws IOException, InterruptedException {
+        String endpoint = "https://api.hypixel.net/v2/player?uuid="
+                + uuid.toString().replace("-", "");
+        JsonObject response = parseObject(httpGet(endpoint, apiKey, "Hypixel"));
+        if (!booleanAt(response, "success", true)) {
+            throw new IOException(stringAt(response, "cause", stringAt(response, "message", "Hypixel API error.")));
+        }
+        JsonObject player = objectAt(response, "player");
+        JsonObject achievements = objectAt(player, "achievements");
+        return longAt(achievements, "skyblock_treasure_hunter");
     }
 
     private static String httpGet(String url, String apiKey, String source)
@@ -357,27 +345,8 @@ public final class DungeonStatsChecker {
                 + hex.substring(12, 16) + "-" + hex.substring(16, 20) + "-" + hex.substring(20));
     }
 
-    private static String readSbdPb(JsonObject dungeons, Floor floor) {
-        JsonObject pb = objectAt(dungeons, "pb");
-        if (pb == null) return null;
-        String key = floor.master() ? "master_catacombs/" + floor.number() : "catacombs/7";
-        JsonElement value = pathElement(pb, key);
-        return formatPb(value);
-    }
-
     private static String readPbAt(JsonObject pb, String floor) {
         return pb == null ? null : formatPb(pb.get(floor));
-    }
-
-    private static JsonElement pathElement(JsonObject root, String path) {
-        JsonElement direct = root.get(path);
-        if (direct != null) return direct;
-        JsonElement current = root;
-        for (String part : path.split("[/.]")) {
-            if (current == null || !current.isJsonObject()) return null;
-            current = current.getAsJsonObject().get(part);
-        }
-        return current;
     }
 
     private static String formatPb(JsonElement element) {
@@ -407,19 +376,17 @@ public final class DungeonStatsChecker {
     }
 
     private static Long totalRuns(JsonObject catacombs, JsonObject masterCatacombs) {
-        Long regular = sumPlayCounts(catacombs);
-        Long master = sumPlayCounts(masterCatacombs);
+        Long regular = sumFloorCompletions(catacombs);
+        Long master = sumFloorCompletions(masterCatacombs);
         return regular == null && master == null ? null : (regular == null ? 0 : regular) + (master == null ? 0 : master);
     }
 
-    private static Long sumPlayCounts(JsonObject type) {
+    private static Long sumFloorCompletions(JsonObject type) {
         if (type == null) return null;
-        JsonElement count = type.get("times_played");
-        if (count == null || count.isJsonNull()) count = type.get("tier_completions");
-        return sumNumbers(count);
+        return sumFloorCounts(type.get("tier_completions"));
     }
 
-    private static Long sumNumbers(JsonElement value) {
+    private static Long sumFloorCounts(JsonElement value) {
         if (value == null || value.isJsonNull()) return null;
         if (value.isJsonPrimitive()) return longNumber(value);
         if (value.isJsonArray()) {
@@ -431,14 +398,25 @@ public final class DungeonStatsChecker {
             return sum;
         }
         if (value.isJsonObject()) {
+            JsonObject object = value.getAsJsonObject();
             long sum = 0;
-            for (JsonElement child : value.getAsJsonObject().asMap().values()) {
-                Long number = longNumber(child);
-                if (number != null) sum += number;
+            boolean foundFloor = false;
+            for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
+                if (!isFloorKey(entry.getKey())) continue;
+                Long number = longNumber(entry.getValue());
+                if (number != null) {
+                    sum += number;
+                    foundFloor = true;
+                }
             }
-            return sum;
+            if (foundFloor) return sum;
+            return longAt(object, "total");
         }
         return null;
+    }
+
+    private static boolean isFloorKey(String key) {
+        return key != null && !key.isEmpty() && key.chars().allMatch(Character::isDigit);
     }
 
     private static String readTunings(JsonObject tunings) {
@@ -460,7 +438,8 @@ public final class DungeonStatsChecker {
             double upper = CATACOMBS_XP[level + 1];
             if (safeXp < upper) return level + (safeXp - lower) / (upper - lower);
         }
-        return 50.0;
+        double maxXp = CATACOMBS_XP[CATACOMBS_XP.length - 1];
+        return 50.0 + (safeXp - maxXp) / CATACOMBS_OVERFLOW_XP_PER_LEVEL;
     }
 
     private static String formatStatsLine(String color, String label, String value) {

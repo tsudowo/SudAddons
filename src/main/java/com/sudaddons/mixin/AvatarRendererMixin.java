@@ -7,6 +7,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.world.entity.Avatar;
+import net.minecraft.world.entity.EntityAttachment;
 import net.minecraft.world.entity.player.Player;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -32,8 +33,7 @@ public abstract class AvatarRendererMixin {
         if (!(entity instanceof Player player)
                 || minecraft == null
                 || minecraft.player == null
-                || minecraft.level == null
-                || minecraft.getCameraEntity() == entity) {
+                || minecraft.level == null) {
             return;
         }
 
@@ -41,14 +41,26 @@ public abstract class AvatarRendererMixin {
         if (cosmetic == null) return;
 
         cosmeticState.sudaddons$setCosmetic(cosmetic);
+        if (state.nameTag == null
+                && entity == minecraft.getCameraEntity()
+                && !minecraft.options.getCameraType().isFirstPerson()
+                && !minecraft.gui.hud.isHidden()
+                && minecraft.gui.screen() == null
+                && !player.isInvisibleTo(minecraft.player)
+                && !player.isVehicle()) {
+            state.nameTag = player.getDisplayName();
+            state.nameTagAttachment = player.getAttachments().getNullable(
+                    EntityAttachment.NAME_TAG, 0, player.getYRot(partialTick));
+        }
         if (state.nameTag != null) {
             String name = cosmetic.nameOverride() == null
                     ? state.nameTag.getString()
                     : CosmeticsManager.stripLegacyCodes(cosmetic.nameOverride());
             state.nameTag = CosmeticsManager.buildName(name, cosmetic, System.currentTimeMillis());
         }
-        if (cosmetic.heightScale() != 1.0 && state.nameTagAttachment != null) {
-            double heightOffset = state.boundingBoxHeight * (cosmetic.heightScale() - 1.0);
+        double visualHeightScale = cosmetic.scale() * cosmetic.heightScale();
+        if (visualHeightScale != 1.0 && state.nameTagAttachment != null) {
+            double heightOffset = state.boundingBoxHeight * (visualHeightScale - 1.0);
             state.nameTagAttachment = state.nameTagAttachment.add(0.0, heightOffset, 0.0);
         }
     }
