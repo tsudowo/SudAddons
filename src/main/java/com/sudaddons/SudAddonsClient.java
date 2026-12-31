@@ -1,15 +1,19 @@
 package com.sudaddons;
 
 import com.mojang.brigadier.arguments.DoubleArgumentType;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.sudaddons.config.SudConfig;
 import com.sudaddons.cosmetics.CosmeticsManager;
+import com.sudaddons.hud.HudEditScreen;
 import com.sudaddons.hud.SudConfigScreen;
+import com.sudaddons.hud.SudHudRenderer;
 import com.sudaddons.kuudra.KuudraConstants;
 import com.sudaddons.kuudra.KuudraEtherwarpRenderer;
 import com.sudaddons.kuudra.KuudraEtherwarpSolver;
 import com.sudaddons.kuudra.KuudraPhaseTracker;
 import com.sudaddons.kuudra.KuudraTentacleTracker;
+import com.sudaddons.rend.RendTracker;
 import com.sudaddons.stats.DungeonStatsChecker;
 import com.sudaddons.updater.ReleaseUpdateChecker;
 import net.fabricmc.api.ClientModInitializer;
@@ -18,10 +22,14 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 
 public class SudAddonsClient implements ClientModInitializer {
     private static boolean openConfigScreenNextTick = false;
+    private static boolean openHudEditorNextTick = false;
 
     @Override
     public void onInitializeClient() {
@@ -32,10 +40,17 @@ public class SudAddonsClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client ->
                 ReleaseUpdateChecker.applyStagedUpdateOnClose());
 
+        HudElementRegistry.attachElementAfter(
+                VanillaHudElements.HOTBAR,
+                Identifier.fromNamespaceAndPath("sudaddons", "rend_hud"),
+                SudHudRenderer::renderHud
+        );
+
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (!overlay) {
-                DungeonStatsChecker.onIncomingGameChat(message);
                 KuudraPhaseTracker.onChatMessage(message);
+                RendTracker.onChatMessage(message);
+                DungeonStatsChecker.onIncomingGameChat(message);
                 KuudraEtherwarpSolver.onChatMessage(message);
             }
         });
@@ -44,8 +59,12 @@ public class SudAddonsClient implements ClientModInitializer {
             if (openConfigScreenNextTick) {
                 openConfigScreenNextTick = false;
                 client.gui.setScreen(new SudConfigScreen());
+            } else if (openHudEditorNextTick) {
+                openHudEditorNextTick = false;
+                client.gui.setScreen(new HudEditScreen());
             }
             KuudraPhaseTracker.tick(client);
+            RendTracker.tick(client);
             KuudraTentacleTracker.tick(client);
             KuudraEtherwarpSolver.tick(client);
             ReleaseUpdateChecker.showPendingNotice(client);
@@ -57,6 +76,37 @@ public class SudAddonsClient implements ClientModInitializer {
                         openConfigScreenNextTick = true;
                         return 1;
                     })
+                    .then(ClientCommands.literal("dev").executes(ctx -> {
+                        SudConfig.devDummyMode = !SudConfig.devDummyMode;
+                        SudConfig.save();
+                        if (SudConfig.devDummyMode) {
+                            RendTracker.startSession("Dev Dummy Mode");
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    SudConfig.rendHelperEnabled
+                                            ? "§6SudAddons§7: Dev Dummy Mode §aON §7(tracking nearest Training Dummy)."
+                                            : "§6SudAddons§7: Dev Dummy Mode §aON §7(Rend Helper is disabled)."));
+                        } else {
+                            RendTracker.stopSessionWithSummary();
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "§6SudAddons§7: Dev Dummy Mode §cOFF §7(Kuudra mode)."));
+                        }
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("start").executes(ctx -> {
+                        if (!SudConfig.rendHelperEnabled) {
+                            ctx.getSource().sendFeedback(Component.literal(
+                                    "§6SudAddons§7: Rend Helper is disabled. Enable it from /sud."));
+                            return 0;
+                        }
+                        RendTracker.startSession("Manual");
+                        ctx.getSource().sendFeedback(Component.literal("§6SudAddons§7: Tracker started / reset."));
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("reset").executes(ctx -> {
+                        RendTracker.stopSession();
+                        ctx.getSource().sendFeedback(Component.literal("§6SudAddons§7: Tracker stopped and cleared."));
+                        return 1;
+                    }))
                     .then(ClientCommands.literal("update").executes(ctx -> {
                         boolean started = ReleaseUpdateChecker.checkForUpdatesManually();
                         ctx.getSource().sendFeedback(Component.literal(started
@@ -75,6 +125,21 @@ public class SudAddonsClient implements ClientModInitializer {
                                 ctx.getSource().sendFeedback(Component.literal(message));
                                 return result == CosmeticsManager.RefreshResult.STARTED ? 1 : 0;
                             })))
+                    .then(ClientCommands.literal("hud").executes(ctx -> {
+                        openHudEditorNextTick = true;
+                        return 1;
+                    }))
+                    .then(ClientCommands.literal("pos")
+                            .then(ClientCommands.argument("x", IntegerArgumentType.integer(0))
+                                    .then(ClientCommands.argument("y", IntegerArgumentType.integer(0))
+                                            .executes(ctx -> {
+                                                SudConfig.hudX = IntegerArgumentType.getInteger(ctx, "x");
+                                                SudConfig.hudY = IntegerArgumentType.getInteger(ctx, "y");
+                                                SudConfig.save();
+                                                ctx.getSource().sendFeedback(Component.literal(
+                                                        "§6SudAddons§7: HUD moved to (" + SudConfig.hudX + ", " + SudConfig.hudY + ")."));
+                                                return 1;
+                                            }))))
                     .then(ClientCommands.literal("etherwarp")
                             .executes(ctx -> {
                                 SudConfig.etherwarpPreLookEnabled = !SudConfig.etherwarpPreLookEnabled;
@@ -170,6 +235,7 @@ public class SudAddonsClient implements ClientModInitializer {
                                         : status.resolvedBlock().toShortString();
                                 ctx.getSource().sendFeedback(Component.literal(
                                         "§6SudAddons§7: mode=§f" + status.mode()
+                                                + "§7, reason=§f" + status.reason()
                                                 + "§7, trackerState=§f" + KuudraPhaseTracker.trackerState()
                                                 + "§7, spot=§f" + spotText
                                                 + "§7, targetSource=§f" + status.targetSource()

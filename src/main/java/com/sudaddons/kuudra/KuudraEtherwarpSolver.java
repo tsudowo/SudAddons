@@ -70,7 +70,7 @@ public final class KuudraEtherwarpSolver {
 
     private static volatile SolvedTarget currentTarget = null;
     private static volatile StatusSnapshot statusSnapshot =
-            new StatusSnapshot(null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
+            new StatusSnapshot(null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, "idle", null, null, null, null, null, null, null, false);
 
     private KuudraEtherwarpSolver() {}
 
@@ -99,7 +99,7 @@ public final class KuudraEtherwarpSolver {
         lastLandingDelta = null;
         currentTarget = null;
         statusSnapshot = new StatusSnapshot(
-                null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
+                null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, "reset", null, null, null, null, null, null, null, false);
     }
 
     public static void onChatMessage(Component message) {
@@ -123,6 +123,9 @@ public final class KuudraEtherwarpSolver {
                 || client == null
                 || client.level == null
                 || client.player == null) {
+            String reason = !SudConfig.etherwarpPreLookEnabled
+                    ? "disabled"
+                    : (!KuudraPhaseTracker.isTentaclePhaseActive() ? "no_phase" : "no_client");
             clearActiveTarget();
             latchedPearlEntityId = -1;
             latchedPearlLanding = null;
@@ -131,7 +134,7 @@ public final class KuudraEtherwarpSolver {
             pendingLandingCaptureTicks = 0;
             preLandingPlayerPos = null;
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null,
+                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, reason, null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -145,7 +148,7 @@ public final class KuudraEtherwarpSolver {
         if (resolution == null) {
             clearActiveTarget();
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null,
+                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, "no_live_supplies", null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -174,7 +177,7 @@ public final class KuudraEtherwarpSolver {
         if (suppressedSupplyBlock != null && isSameSupplyBlock(destinationBlock, suppressedSupplyBlock)) {
             clearActiveTarget();
             statusSnapshot = new StatusSnapshot(
-                    resolution.spot(), resolution.baseSource(), RenderMode.PRE_LOOK, destinationBlock, null,
+                    resolution.spot(), resolution.baseSource(), RenderMode.PRE_LOOK, "arrived_suppressed", destinationBlock, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -238,6 +241,7 @@ public final class KuudraEtherwarpSolver {
                     resolution.spot(),
                     resolution.baseSource(),
                     RenderMode.PRE_LOOK,
+                    "no_safe_block",
                     destinationBlock,
                     null,
                     latchedPearlLanding,
@@ -265,6 +269,7 @@ public final class KuudraEtherwarpSolver {
                     resolution.spot(),
                     resolution.baseSource(),
                     RenderMode.LANDED_TARGET,
+                    "arrived_suppressed",
                     destinationBlock,
                     null,
                     latchedPearlLanding,
@@ -310,6 +315,7 @@ public final class KuudraEtherwarpSolver {
                 resolution.spot(),
                 finalSource,
                 mode,
+                "ok",
                 destinationBlock,
                 cachedResolvedBlock,
                 latchedPearlLanding,
@@ -353,9 +359,6 @@ public final class KuudraEtherwarpSolver {
             Vec3 playerPos
     ) {
         List<Vec3> clusters = detectLiveSupplyClusters(level);
-        if (clusters.isEmpty()) {
-            return null;
-        }
 
         String configured = SudConfig.kuudraPreSpot == null
                 ? "AUTO"
@@ -368,11 +371,15 @@ public final class KuudraEtherwarpSolver {
             if (overrideSpot == null || MISSING_SPOTS.contains(overrideSpot)) {
                 return null;
             }
-            Vec3 matched = findClusterForSpot(clusters, overrideSpot);
-            if (matched == null) {
-                return null;
+            Vec3 matched = clusters.isEmpty() ? null : findClusterForSpot(clusters, overrideSpot);
+            Vec3 snapped;
+            if (matched != null) {
+                snapped = snapToGroupTiebreaker(overrideSpot, matched);
+            } else {
+                // Explicit /sud etherwarp spot override stays visible before supplies spawn / in offline testing.
+                snapped = explicitSpotDestination(overrideSpot, playerPos);
+                if (snapped == null) return null;
             }
-            Vec3 snapped = snapToGroupTiebreaker(overrideSpot, matched);
             KuudraConstants.PreSpotDef overridePre = KuudraConstants.findPreSpot(overrideSpot);
             return new DestinationResolution(
                     overrideSpot,
@@ -380,6 +387,10 @@ public final class KuudraEtherwarpSolver {
                     overridePre != null ? overridePre : nearestPreSpot,
                     BlockPos.containing(snapped.x, Math.floor(snapped.y), snapped.z)
             );
+        }
+
+        if (clusters.isEmpty()) {
+            return null;
         }
 
         // AUTO: choose the best valid live cluster not matching a missing spot.
@@ -434,7 +445,11 @@ public final class KuudraEtherwarpSolver {
             String plain = KuudraPhaseTracker.stripFormatting(customName.getString())
                     .trim()
                     .toLowerCase(Locale.ROOT);
-            if (!plain.contains("supplies") && !plain.contains("click to pick up")) continue;
+            if (plain.contains("received") || plain.contains("progress") || plain.contains("%")) continue;
+            if (!plain.contains("supplies")
+                    && !plain.contains("supply")
+                    && !plain.contains("click to pick up")
+                    && !plain.contains("crate")) continue;
             rawPositions.add(stand.position());
         }
         if (rawPositions.isEmpty()) {
@@ -530,6 +545,21 @@ public final class KuudraEtherwarpSolver {
             }
         }
         return cluster;
+    }
+
+    private static Vec3 explicitSpotDestination(KuudraConstants.SupplySpot spot, Vec3 playerPos) {
+        for (KuudraConstants.SupplyGroup group : KuudraConstants.SUPPLY_GROUPS) {
+            if (group.spot() == spot) {
+                Vec3 resolved = KuudraConstants.resolveGroupTarget(group, playerPos);
+                if (resolved != null) return resolved;
+            }
+        }
+        KuudraConstants.PreSpotDef preSpot = KuudraConstants.findPreSpot(spot);
+        if (preSpot != null && !preSpot.defaults().isEmpty()) {
+            BlockPos first = preSpot.defaults().getFirst();
+            return new Vec3(first.getX() + 0.5, first.getY(), first.getZ() + 0.5);
+        }
+        return null;
     }
 
     private static boolean updatePearlLatchAndCapture(
@@ -833,6 +863,7 @@ public final class KuudraEtherwarpSolver {
             KuudraConstants.SupplySpot spot,
             TargetSource targetSource,
             RenderMode mode,
+            String reason,
             BlockPos destinationBlock,
             BlockPos resolvedBlock,
             Vec3 latchedPearlLanding,

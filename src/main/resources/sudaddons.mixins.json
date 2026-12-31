@@ -3,6 +3,7 @@
   "package": "com.sudaddons.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "ClientPacketListenerMixin",
     "AvatarRenderStateMixin",
     "AvatarRendererMixin",
     "PlayerTabOverlayMixin",
