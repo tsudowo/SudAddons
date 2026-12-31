@@ -222,19 +222,24 @@ public class SudAddonsClient implements ClientModInitializer {
                                             })))
                             .then(ClientCommands.literal("status").executes(ctx -> {
                                 KuudraTentacleTracker.TentacleSnapshot snap = KuudraTentacleTracker.snapshot();
-                                KuudraEtherwarpSolver.SolvedTarget target =
-                                        KuudraEtherwarpSolver.getCurrentTarget();
-                                String targetText = target == null
+                                KuudraEtherwarpSolver.StatusSnapshot status =
+                                        KuudraEtherwarpSolver.getStatusSnapshot();
+                                String spotText = status.spot() == null
                                         ? "none"
-                                        : target.block().toShortString()
-                                                + (target.isFallback() ? " (fallback)" : " (direct)");
+                                        : status.spot().name();
+                                String destinationText = status.destinationBlock() == null
+                                        ? "none"
+                                        : status.destinationBlock().toShortString();
+                                String resolvedText = status.resolvedBlock() == null
+                                        ? "none"
+                                        : status.resolvedBlock().toShortString();
                                 ctx.getSource().sendFeedback(Component.literal(
-                                        "§6SudAddons§7: Phase=§f" + KuudraPhaseTracker.phase()
-                                                + "§7, ActiveTentacles=§f" + snap.centers().size()
-                                                + "§7 (v" + snap.version() + ")"
-                                                + "§7, Target=§f" + targetText
-                                                + "§7, Margin=§f" + SudConfig.etherwarpSafetyMargin
-                                                + "§7, Spot=§f" + SudConfig.kuudraPreSpot));
+                                        "§6SudAddons§7: spot=§f" + spotText
+                                                + "§7, destinationBlock=§f" + destinationText
+                                                + "§7, resolvedBlock=§f" + resolvedText
+                                                + "§7, fallbackUsed=§f" + status.fallbackUsed()
+                                                + "§7, activeTentacles=§f" + snap.centers().size()
+                                                + "§7, margin=§f" + SudConfig.etherwarpSafetyMargin));
                                 return 1;
                             })))
                     .then(ClientCommands.literal("debug").executes(ctx -> {
