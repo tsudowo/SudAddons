@@ -4,26 +4,27 @@ import com.sudaddons.config.SudConfig;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
-import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Renders ONLY the single projected pre-look waypoint (with hover feedback)
- * and ONE tracer line from the camera look origin to that waypoint.
+ * Renders ONLY a pinpoint 3D aim reticle (compact crosshair jack + center dot) at the
+ * projected pre-look waypoint and ONE tracer line terminating at that exact center point.
  */
 public final class KuudraEtherwarpRenderer {
-    private static final int DIRECT_STROKE = 0xFF22E58B;
-    private static final int DIRECT_FILL = 0x3822E58B;
-    private static final int FALLBACK_STROKE = 0xFFFFC845;
-    private static final int FALLBACK_FILL = 0x38FFC845;
-    private static final int HOVER_STROKE = 0xFF9BFFCE;
-    private static final int HOVER_FILL = 0x604ADE80;
-    private static final float BASE_STROKE_WIDTH = 2.5f;
-    private static final float HOVER_STROKE_WIDTH = 4.0f;
-    private static final float BASE_TRACER_WIDTH = 2.0f;
-    private static final float HOVER_TRACER_WIDTH = 3.2f;
+    private static final int DIRECT_COLOR = 0xFF22E58B;
+    private static final int FALLBACK_COLOR = 0xFFFFC845;
+    private static final int HOVER_COLOR = 0xFF9BFFCE;
+    private static final double BASE_RETICLE_RADIUS = 0.18;
+    private static final double HOVER_RETICLE_RADIUS = 0.23;
+    private static final double HOVER_HIT_SIZE = 0.55;
+    private static final float BASE_RETICLE_WIDTH = 2.2f;
+    private static final float HOVER_RETICLE_WIDTH = 3.6f;
+    private static final float BASE_DOT_SIZE = 5.0f;
+    private static final float HOVER_DOT_SIZE = 7.5f;
+    private static final float BASE_TRACER_WIDTH = 1.8f;
+    private static final float HOVER_TRACER_WIDTH = 3.0f;
 
     private static boolean registered = false;
 
@@ -46,27 +47,34 @@ public final class KuudraEtherwarpRenderer {
             CameraRenderState camera = context.levelState().cameraRenderState;
             if (camera == null || !camera.initialized || camera.pos == null) return;
 
-            Vec3 preLookPoint = target.preLookPoint();
-            AABB box = AABB.ofSize(preLookPoint, 1.0, 1.0, 1.0).inflate(0.004);
+            Vec3 aimPoint = target.projectedWaypoint();
             Vec3 lookDir = Vec3.directionFromRotation(camera.xRot, camera.yRot);
             Vec3 tracerStart = camera.pos.add(lookDir.scale(0.25));
 
-            boolean hovered = isAimingAtBox(box, camera.pos, lookDir);
-            int stroke = hovered
-                    ? HOVER_STROKE
-                    : (target.isFallback() ? FALLBACK_STROKE : DIRECT_STROKE);
-            int fill = hovered
-                    ? HOVER_FILL
-                    : (target.isFallback() ? FALLBACK_FILL : DIRECT_FILL);
-            float strokeWidth = hovered ? HOVER_STROKE_WIDTH : BASE_STROKE_WIDTH;
+            AABB hoverBox = AABB.ofSize(aimPoint, HOVER_HIT_SIZE, HOVER_HIT_SIZE, HOVER_HIT_SIZE);
+            boolean hovered = isAimingAtBox(hoverBox, camera.pos, lookDir);
+
+            int color = hovered
+                    ? HOVER_COLOR
+                    : (target.isFallback() ? FALLBACK_COLOR : DIRECT_COLOR);
+            double arm = hovered ? HOVER_RETICLE_RADIUS : BASE_RETICLE_RADIUS;
+            float lineWidth = hovered ? HOVER_RETICLE_WIDTH : BASE_RETICLE_WIDTH;
+            float dotSize = hovered ? HOVER_DOT_SIZE : BASE_DOT_SIZE;
             float tracerWidth = hovered ? HOVER_TRACER_WIDTH : BASE_TRACER_WIDTH;
 
             try (Gizmos.TemporaryCollection ignored =
                          context.levelRenderer().collectPerFrameRenderThreadGizmos()) {
-                Gizmos.cuboid(box, GizmoStyle.strokeAndFill(stroke, strokeWidth, fill))
+                // Pinpoint 3D crosshair jack centered at exact aimPoint.
+                Gizmos.line(aimPoint.add(-arm, 0.0, 0.0), aimPoint.add(arm, 0.0, 0.0), color, lineWidth)
                         .setAlwaysOnTop();
-                Gizmos.line(tracerStart, preLookPoint, stroke, tracerWidth)
+                Gizmos.line(aimPoint.add(0.0, -arm, 0.0), aimPoint.add(0.0, arm, 0.0), color, lineWidth)
                         .setAlwaysOnTop();
+                Gizmos.line(aimPoint.add(0.0, 0.0, -arm), aimPoint.add(0.0, 0.0, arm), color, lineWidth)
+                        .setAlwaysOnTop();
+                // Tiny center dot.
+                Gizmos.point(aimPoint, color, dotSize).setAlwaysOnTop();
+                // Single tracer terminating at that exact same center point.
+                Gizmos.line(tracerStart, aimPoint, color, tracerWidth).setAlwaysOnTop();
             }
         });
     }

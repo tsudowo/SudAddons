@@ -23,18 +23,25 @@ import java.util.regex.Pattern;
 
 /**
  * Computes a stable post-pearl etherwarp pre-look waypoint anchored to a fixed
- * pearl landing origin (or live thrown pearl landing when in flight).
+ * pearl landing origin (or the player's captured actual landing / live thrown pearl).
  *
  * <p>1) Resolves the real destination block and runs the 3D tentacle sphere check
- *    and etherwarp block-legality ring search on that real block to get {@code resolvedBlock}.
- * <br>2) Determines {@code pearlLanding} without crosshair drift (live thrown pearl if in flight,
- *    otherwise the fixed default landing block from {@link KuudraConstants#PRE_SPOTS}).
- * <br>3) Projects the visual waypoint to {@code playerEye + (resolvedBlockCenter - pearlLanding)}
- *    without running block-validity checks on the projected point.
+ *    and etherwarp block-legality ring search on that real block to get {@code resolvedBlock},
+ *    preferring the same platform floor ({@code dy = 0}) before checking adjacent heights.
+ * <br>2) Determines the post-pearl eye origin from {@code actualLanding} (when captured),
+ *    live thrown pearl landing, or the fixed default landing from {@link KuudraConstants#PRE_SPOTS}.
+ * <br>3) Computes the exact look vector from that eye origin to the top center of
+ *    {@code resolvedBlock} ({@code x + 0.5, y + 1.0, z + 0.5}) and projects a compact aim point
+ *    along that exact ray from {@code player.getEyePosition()}, clamped in distance so it stays
+ *    cleanly readable without burying inside terrain.
  */
 public final class KuudraEtherwarpSolver {
     private static final int VERTICAL_SEARCH_RADIUS = 4;
+    private static final int X_CANNON_VERTICAL_SEARCH_RADIUS = 1;
     private static final double STANDING_EYE_HEIGHT = 1.62;
+    private static final double PROJECTED_MARKER_DISTANCE = 10.0;
+    private static final int LANDING_CAPTURE_GRACE_TICKS = 6;
+    private static final double LANDING_TELEPORT_MIN_DIST_SQ = 9.0;
     private static final Pattern NO_PRE_PATTERN = Pattern.compile(
             "\\bno\\s+(triangle|tri|equals|eq|=|slash|/|x\\s*cannon|xcannon|cannon|x|shop|square|sq)\\b",
             Pattern.CASE_INSENSITIVE
@@ -46,9 +53,18 @@ public final class KuudraEtherwarpSolver {
     private static BlockPos cachedResolvedBlock = null;
     private static boolean cachedFallback = false;
     private static double cachedDistToDesiredSq = 0.0;
+
+    // One-shot pearl landing tracking
+    private static boolean hadThrownPearlInFlight = false;
+    private static int pendingLandingCaptureTicks = 0;
+    private static Vec3 preLandingPlayerPos = null;
+    private static Vec3 lastAssumedPearlLanding = null;
+    private static Vec3 lastActualLanding = null;
+    private static Vec3 lastLandingDelta = null;
+
     private static volatile SolvedTarget currentTarget = null;
     private static volatile StatusSnapshot statusSnapshot =
-            new StatusSnapshot(null, null, null, null, false);
+            new StatusSnapshot(null, null, null, null, null, null, null, false);
 
     private KuudraEtherwarpSolver() {}
 
@@ -66,8 +82,14 @@ public final class KuudraEtherwarpSolver {
         cachedResolvedBlock = null;
         cachedFallback = false;
         cachedDistToDesiredSq = 0.0;
+        hadThrownPearlInFlight = false;
+        pendingLandingCaptureTicks = 0;
+        preLandingPlayerPos = null;
+        lastAssumedPearlLanding = null;
+        lastActualLanding = null;
+        lastLandingDelta = null;
         currentTarget = null;
-        statusSnapshot = new StatusSnapshot(null, null, null, null, false);
+        statusSnapshot = new StatusSnapshot(null, null, null, null, null, null, null, false);
     }
 
     public static void onChatMessage(Component message) {
@@ -93,8 +115,12 @@ public final class KuudraEtherwarpSolver {
                 || client.player == null) {
             lastCacheKey = null;
             cachedResolvedBlock = null;
+            hadThrownPearlInFlight = false;
+            pendingLandingCaptureTicks = 0;
+            preLandingPlayerPos = null;
             currentTarget = null;
-            statusSnapshot = new StatusSnapshot(null, null, null, null, false);
+            statusSnapshot = new StatusSnapshot(
+                    null, null, null, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
 
@@ -108,40 +134,56 @@ public final class KuudraEtherwarpSolver {
             lastCacheKey = null;
             cachedResolvedBlock = null;
             currentTarget = null;
-            statusSnapshot = new StatusSnapshot(null, null, null, null, false);
+            statusSnapshot = new StatusSnapshot(
+                    null, null, null, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
 
-        // Step 2: Anchor pearlLanding without crosshair drift (never simulate from player.getLookAngle()).
-        Vec3 pearlLanding = resolvePearlLanding(level, player, resolution.preSpot());
-        Vec3 rangeOriginEye = pearlLanding == null
+        // Track live thrown pearl and capture actualLanding once it lands.
+        Vec3 thrownLanding = simulateThrownPearlLanding(level, player);
+        updateLandingCapture(player, playerPos, thrownLanding, resolution.preSpot());
+
+        Vec3 fixedLanding = fixedDefaultPearlLanding(resolution.preSpot());
+        Vec3 assumedLanding = thrownLanding != null
+                ? thrownLanding
+                : (lastAssumedPearlLanding != null ? lastAssumedPearlLanding : fixedLanding);
+        Vec3 effectiveLanding = lastActualLanding != null
+                ? lastActualLanding
+                : (thrownLanding != null ? thrownLanding : fixedLanding);
+
+        Vec3 originEye = effectiveLanding == null
                 ? playerEye
-                : new Vec3(pearlLanding.x, pearlLanding.y + STANDING_EYE_HEIGHT, pearlLanding.z);
+                : new Vec3(effectiveLanding.x, effectiveLanding.y + STANDING_EYE_HEIGHT, effectiveLanding.z);
 
         BlockPos destinationBlock = resolution.destinationBlock();
         KuudraTentacleTracker.TentacleSnapshot snapshot = KuudraTentacleTracker.snapshot();
-        BlockPos pearlOriginBlock = BlockPos.containing(rangeOriginEye);
+        BlockPos originBlock = BlockPos.containing(originEye);
         double safetyMargin = Math.max(0.0, SudConfig.etherwarpSafetyMargin);
         double maxRange = Math.max(1.0, SudConfig.etherwarpMaxRange);
         int searchRadius = Math.max(1, Math.min(32, SudConfig.etherwarpSearchRadius));
+        int maxVerticalRadius = resolution.spot() == KuudraConstants.SupplySpot.X_CANNON
+                ? X_CANNON_VERTICAL_SEARCH_RADIUS
+                : VERTICAL_SEARCH_RADIUS;
 
         CacheKey key = new CacheKey(
-                pearlOriginBlock,
+                originBlock,
                 destinationBlock,
                 snapshot.version(),
                 Double.doubleToLongBits(safetyMargin),
                 Double.doubleToLongBits(maxRange),
-                searchRadius
+                searchRadius,
+                maxVerticalRadius
         );
         if (!key.equals(lastCacheKey)) {
             SafeBlockResult safe = solveSafeBlock(
                     level,
-                    rangeOriginEye,
+                    originEye,
                     destinationBlock,
                     snapshot,
                     safetyMargin,
                     maxRange,
-                    searchRadius
+                    searchRadius,
+                    maxVerticalRadius
             );
             lastCacheKey = key;
             if (safe == null) {
@@ -161,23 +203,37 @@ public final class KuudraEtherwarpSolver {
                     resolution.spot(),
                     destinationBlock,
                     null,
-                    pearlLanding,
+                    assumedLanding,
+                    lastActualLanding,
+                    lastLandingDelta,
+                    null,
                     false
             );
             return;
         }
 
-        // Step 3: Project the visual waypoint for pre-look without running block-validity checks on it.
-        Vec3 resolvedCenter = Vec3.atCenterOf(cachedResolvedBlock);
-        Vec3 preLookPoint = pearlLanding == null
-                ? resolvedCenter
-                : playerEye.add(resolvedCenter.subtract(pearlLanding));
+        // Exact post-pearl look direction from effective landing eye to top-center of resolvedBlock.
+        Vec3 targetTopCenter = new Vec3(
+                cachedResolvedBlock.getX() + 0.5,
+                cachedResolvedBlock.getY() + 1.0,
+                cachedResolvedBlock.getZ() + 0.5
+        );
+        Vec3 lookOffset = targetTopCenter.subtract(originEye);
+        double lookDistance = lookOffset.length();
+        Vec3 projectedWaypoint;
+        if (lookDistance > 1e-4) {
+            Vec3 lookDir = lookOffset.scale(1.0 / lookDistance);
+            double markerDist = Math.min(PROJECTED_MARKER_DISTANCE, lookDistance);
+            projectedWaypoint = playerEye.add(lookDir.scale(markerDist));
+        } else {
+            projectedWaypoint = targetTopCenter;
+        }
 
         currentTarget = new SolvedTarget(
                 cachedResolvedBlock,
                 destinationBlock,
-                pearlLanding,
-                preLookPoint,
+                effectiveLanding,
+                projectedWaypoint,
                 cachedFallback,
                 cachedDistToDesiredSq
         );
@@ -185,15 +241,61 @@ public final class KuudraEtherwarpSolver {
                 resolution.spot(),
                 destinationBlock,
                 cachedResolvedBlock,
-                pearlLanding,
+                assumedLanding,
+                lastActualLanding,
+                lastLandingDelta,
+                projectedWaypoint,
                 cachedFallback
         );
     }
 
-    /**
-     * Resolves the real destination block (e.g., SQUARE at -140, 79, -90 for EQUALS
-     * unless overridden by party chat or /sud etherwarp spot) along with the active pre-spot.
-     */
+    private static void updateLandingCapture(
+            LocalPlayer player,
+            Vec3 playerPos,
+            Vec3 thrownLanding,
+            KuudraConstants.PreSpotDef activePreSpot
+    ) {
+        if (thrownLanding != null) {
+            if (!hadThrownPearlInFlight) {
+                // New pearl thrown: reset previous actual landing capture.
+                lastActualLanding = null;
+                lastLandingDelta = null;
+                preLandingPlayerPos = playerPos;
+            }
+            hadThrownPearlInFlight = true;
+            pendingLandingCaptureTicks = 0;
+            lastAssumedPearlLanding = thrownLanding;
+            return;
+        }
+
+        if (hadThrownPearlInFlight) {
+            hadThrownPearlInFlight = false;
+            pendingLandingCaptureTicks = LANDING_CAPTURE_GRACE_TICKS;
+            if (lastAssumedPearlLanding == null) {
+                lastAssumedPearlLanding = fixedDefaultPearlLanding(activePreSpot);
+            }
+        }
+
+        if (pendingLandingCaptureTicks > 0) {
+            pendingLandingCaptureTicks--;
+            boolean movedSignificantly = preLandingPlayerPos != null
+                    && playerPos.distanceToSqr(preLandingPlayerPos) >= LANDING_TELEPORT_MIN_DIST_SQ;
+            if (movedSignificantly || pendingLandingCaptureTicks == 0) {
+                lastActualLanding = playerPos;
+                lastLandingDelta = lastAssumedPearlLanding == null
+                        ? null
+                        : lastActualLanding.subtract(lastAssumedPearlLanding);
+                pendingLandingCaptureTicks = 0;
+                if (SudConfig.debugChat) {
+                    player.sendSystemMessage(Component.literal(
+                            "§6SudAddons§7: Pearl landed — assumed=(" + fmt(lastAssumedPearlLanding)
+                                    + "), actual=(" + fmt(lastActualLanding)
+                                    + "), delta=(" + fmt(lastLandingDelta) + ")"));
+                }
+            }
+        }
+    }
+
     private static DestinationResolution resolveDestination(Vec3 playerPos) {
         String configured = SudConfig.kuudraPreSpot == null
                 ? "AUTO"
@@ -237,25 +339,10 @@ public final class KuudraEtherwarpSolver {
         return new DestinationResolution(spot, activePreSpot, destinationBlock);
     }
 
-    /**
-     * Returns the live thrown pearl's simulated landing if the player has a pearl in flight;
-     * otherwise returns the fixed default pearl landing coordinate from {@link KuudraConstants#PRE_SPOTS}.
-     * Never simulates from {@code player.getLookAngle()}.
-     */
-    private static Vec3 resolvePearlLanding(
-            ClientLevel level,
-            LocalPlayer player,
-            KuudraConstants.PreSpotDef activePreSpot
-    ) {
-        Vec3 thrownLanding = simulateThrownPearlLanding(level, player);
-        if (thrownLanding != null) {
-            return thrownLanding;
-        }
-
-        KuudraConstants.PreSpotDef preSpot = activePreSpot;
-        if (preSpot == null) {
-            preSpot = KuudraConstants.findPreSpot(KuudraConstants.SupplySpot.EQUALS);
-        }
+    private static Vec3 fixedDefaultPearlLanding(KuudraConstants.PreSpotDef activePreSpot) {
+        KuudraConstants.PreSpotDef preSpot = activePreSpot != null
+                ? activePreSpot
+                : KuudraConstants.findPreSpot(KuudraConstants.SupplySpot.EQUALS);
         if (preSpot != null && !preSpot.defaults().isEmpty()) {
             BlockPos landingBlock = preSpot.defaults().getFirst();
             return new Vec3(
@@ -326,6 +413,10 @@ public final class KuudraEtherwarpSolver {
         return square == null ? null : BlockPos.containing(square.x, Math.floor(square.y), square.z);
     }
 
+    /**
+     * Checks the destination block first, then searches outward preferring the exact platform
+     * floor ({@code dy = 0}) before expanding to adjacent vertical offsets.
+     */
     private static SafeBlockResult solveSafeBlock(
             ClientLevel level,
             Vec3 originEye,
@@ -333,7 +424,8 @@ public final class KuudraEtherwarpSolver {
             KuudraTentacleTracker.TentacleSnapshot snapshot,
             double safetyMargin,
             double maxRange,
-            int searchRadius
+            int searchRadius,
+            int maxVerticalRadius
     ) {
         double maxRangeSq = maxRange * maxRange;
         double dangerRadius = KuudraConstants.TENTACLE_DANGER_RADIUS + safetyMargin;
@@ -344,6 +436,31 @@ public final class KuudraEtherwarpSolver {
             return new SafeBlockResult(destination, false, 0.0);
         }
 
+        // First pass: stay strictly on the same platform floor (dy = 0).
+        SafeBlockResult sameFloor = searchRing(
+                level, originEye, destination, snapshot, dangerRadiusSq, maxRangeSq, searchRadius, 0);
+        if (sameFloor != null) {
+            return sameFloor;
+        }
+
+        // Second pass: expand vertically within maxVerticalRadius (capped to ±1 for X Cannon).
+        if (maxVerticalRadius <= 0) {
+            return null;
+        }
+        return searchRing(
+                level, originEye, destination, snapshot, dangerRadiusSq, maxRangeSq, searchRadius, maxVerticalRadius);
+    }
+
+    private static SafeBlockResult searchRing(
+            ClientLevel level,
+            Vec3 originEye,
+            BlockPos destination,
+            KuudraTentacleTracker.TentacleSnapshot snapshot,
+            double dangerRadiusSq,
+            double maxRangeSq,
+            int searchRadius,
+            int verticalRadius
+    ) {
         BlockPos bestPos = null;
         double bestDistSq = Double.MAX_VALUE;
         BlockPos.MutableBlockPos candidate = new BlockPos.MutableBlockPos();
@@ -355,7 +472,7 @@ public final class KuudraEtherwarpSolver {
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dz = -radius; dz <= radius; dz++) {
                     if (Math.abs(dx) != radius && Math.abs(dz) != radius) continue;
-                    for (int dy = -VERTICAL_SEARCH_RADIUS; dy <= VERTICAL_SEARCH_RADIUS; dy++) {
+                    for (int dy = -verticalRadius; dy <= verticalRadius; dy++) {
                         double distSq = dx * dx + dy * dy + dz * dz;
                         if (distSq >= bestDistSq) continue;
                         candidate.set(destination.getX() + dx, destination.getY() + dy, destination.getZ() + dz);
@@ -368,10 +485,7 @@ public final class KuudraEtherwarpSolver {
             }
         }
 
-        if (bestPos == null) {
-            return null;
-        }
-        return new SafeBlockResult(bestPos, true, bestDistSq);
+        return bestPos == null ? null : new SafeBlockResult(bestPos, true, bestDistSq);
     }
 
     public static boolean isInsideDangerSphere(
@@ -448,6 +562,11 @@ public final class KuudraEtherwarpSolver {
         return dx * dx + dy * dy + dz * dz;
     }
 
+    public static String fmt(Vec3 vec) {
+        if (vec == null) return "none";
+        return String.format(Locale.US, "%.2f, %.2f, %.2f", vec.x, vec.y, vec.z);
+    }
+
     private record DestinationResolution(
             KuudraConstants.SupplySpot spot,
             KuudraConstants.PreSpotDef preSpot,
@@ -457,19 +576,23 @@ public final class KuudraEtherwarpSolver {
     private record SafeBlockResult(BlockPos block, boolean isFallback, double distanceToDesiredSq) {}
 
     private record CacheKey(
-            BlockPos pearlOriginBlock,
+            BlockPos originBlock,
             BlockPos destinationBlock,
             long tentacleVersion,
             long safetyMarginBits,
             long maxRangeBits,
-            int searchRadius
+            int searchRadius,
+            int maxVerticalRadius
     ) {}
 
     public record StatusSnapshot(
             KuudraConstants.SupplySpot spot,
             BlockPos destinationBlock,
             BlockPos resolvedBlock,
-            Vec3 pearlLanding,
+            Vec3 assumedPearlLanding,
+            Vec3 actualLanding,
+            Vec3 delta,
+            Vec3 projectedWaypoint,
             boolean fallbackUsed
     ) {}
 
@@ -477,7 +600,7 @@ public final class KuudraEtherwarpSolver {
             BlockPos resolvedBlock,
             BlockPos destinationBlock,
             Vec3 pearlLanding,
-            Vec3 preLookPoint,
+            Vec3 projectedWaypoint,
             boolean isFallback,
             double distanceToDesiredSq
     ) {}
