@@ -233,13 +233,18 @@ public class SudAddonsClient implements ClientModInitializer {
                                 String resolvedText = status.resolvedBlock() == null
                                         ? "none"
                                         : status.resolvedBlock().toShortString();
+                                String pearlLandingText = status.pearlLanding() == null
+                                        ? "none"
+                                        : String.format(java.util.Locale.US, "%.1f, %.1f, %.1f",
+                                                status.pearlLanding().x,
+                                                status.pearlLanding().y,
+                                                status.pearlLanding().z);
                                 ctx.getSource().sendFeedback(Component.literal(
                                         "§6SudAddons§7: spot=§f" + spotText
                                                 + "§7, destinationBlock=§f" + destinationText
                                                 + "§7, resolvedBlock=§f" + resolvedText
-                                                + "§7, fallbackUsed=§f" + status.fallbackUsed()
-                                                + "§7, activeTentacles=§f" + snap.centers().size()
-                                                + "§7, margin=§f" + SudConfig.etherwarpSafetyMargin));
+                                                + "§7, pearlLanding=§f(" + pearlLandingText + ")"
+                                                + "§7, activeTentacles=§f" + snap.centers().size()));
                                 return 1;
                             })))
                     .then(ClientCommands.literal("debug").executes(ctx -> {
