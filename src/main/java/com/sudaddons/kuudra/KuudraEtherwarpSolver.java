@@ -40,6 +40,7 @@ public final class KuudraEtherwarpSolver {
     private static final int X_CANNON_VERTICAL_SEARCH_RADIUS = 1;
     private static final double STANDING_EYE_HEIGHT = 1.62;
     private static final double PROJECTED_MARKER_DISTANCE = 10.0;
+    private static final double LANDED_PROXIMITY_DIST_SQ = 4.0;
     private static final int LANDING_CAPTURE_GRACE_TICKS = 6;
     private static final double LANDING_TELEPORT_MIN_DIST_SQ = 9.0;
     private static final Pattern NO_PRE_PATTERN = Pattern.compile(
@@ -66,7 +67,7 @@ public final class KuudraEtherwarpSolver {
 
     private static volatile SolvedTarget currentTarget = null;
     private static volatile StatusSnapshot statusSnapshot =
-            new StatusSnapshot(null, TargetSource.FALLBACK, null, null, null, null, null, null, null, false);
+            new StatusSnapshot(null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
 
     private KuudraEtherwarpSolver() {}
 
@@ -93,7 +94,7 @@ public final class KuudraEtherwarpSolver {
         lastActualLanding = null;
         lastLandingDelta = null;
         currentTarget = null;
-        statusSnapshot = new StatusSnapshot(null, TargetSource.FALLBACK, null, null, null, null, null, null, null, false);
+        statusSnapshot = new StatusSnapshot(null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
     }
 
     public static void onChatMessage(Component message) {
@@ -126,7 +127,7 @@ public final class KuudraEtherwarpSolver {
             preLandingPlayerPos = null;
             currentTarget = null;
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.FALLBACK, null, null,
+                    null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -142,7 +143,7 @@ public final class KuudraEtherwarpSolver {
             cachedResolvedBlock = null;
             currentTarget = null;
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.FALLBACK, null, null,
+                    null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -216,6 +217,7 @@ public final class KuudraEtherwarpSolver {
             statusSnapshot = new StatusSnapshot(
                     resolution.spot(),
                     resolution.baseSource(),
+                    RenderMode.PRE_LOOK,
                     destinationBlock,
                     null,
                     latchedPearlLanding,
@@ -228,25 +230,38 @@ public final class KuudraEtherwarpSolver {
             return;
         }
 
-        // Exact post-pearl look direction from effective landing eye to top-center of resolvedBlock.
         Vec3 targetTopCenter = new Vec3(
                 cachedResolvedBlock.getX() + 0.5,
                 cachedResolvedBlock.getY() + 1.0,
                 cachedResolvedBlock.getZ() + 0.5
         );
-        Vec3 lookOffset = targetTopCenter.subtract(originEye);
-        double lookDistance = lookOffset.length();
+        // Switch cleanly to the real resolvedBlock once landed or within ~2 blocks of latchedPearlLanding.
+        Vec3 proximityAnchor = latchedPearlLanding != null ? latchedPearlLanding : effectiveLanding;
+        boolean nearLanding = proximityAnchor != null
+                && playerPos.distanceToSqr(proximityAnchor) <= LANDED_PROXIMITY_DIST_SQ;
+        RenderMode mode = (latchedPearlEntityId == -1 && (lastActualLanding != null || nearLanding))
+                ? RenderMode.LANDED_TARGET
+                : RenderMode.PRE_LOOK;
+
         Vec3 projectedWaypoint;
-        if (lookDistance > 1e-4) {
-            Vec3 lookDir = lookOffset.scale(1.0 / lookDistance);
-            double markerDist = Math.min(PROJECTED_MARKER_DISTANCE, lookDistance);
-            projectedWaypoint = playerEye.add(lookDir.scale(markerDist));
-        } else {
+        if (mode == RenderMode.LANDED_TARGET) {
             projectedWaypoint = targetTopCenter;
+        } else {
+            // Exact post-pearl look direction from effective landing eye to top-center of resolvedBlock.
+            Vec3 lookOffset = targetTopCenter.subtract(originEye);
+            double lookDistance = lookOffset.length();
+            if (lookDistance > 1e-4) {
+                Vec3 lookDir = lookOffset.scale(1.0 / lookDistance);
+                double markerDist = Math.min(PROJECTED_MARKER_DISTANCE, lookDistance);
+                projectedWaypoint = playerEye.add(lookDir.scale(markerDist));
+            } else {
+                projectedWaypoint = targetTopCenter;
+            }
         }
 
         TargetSource finalSource = cachedFallback ? TargetSource.FALLBACK : resolution.baseSource();
         currentTarget = new SolvedTarget(
+                mode,
                 cachedResolvedBlock,
                 destinationBlock,
                 effectiveLanding,
@@ -257,6 +272,7 @@ public final class KuudraEtherwarpSolver {
         statusSnapshot = new StatusSnapshot(
                 resolution.spot(),
                 finalSource,
+                mode,
                 destinationBlock,
                 cachedResolvedBlock,
                 latchedPearlLanding,
@@ -293,7 +309,6 @@ public final class KuudraEtherwarpSolver {
 
         if (latchedPearlEntityId != -1) {
             latchedPearlEntityId = -1;
-            latchedPearlLanding = null;
             pendingLandingCaptureTicks = LANDING_CAPTURE_GRACE_TICKS;
             if (lastAssumedPearlLanding == null) {
                 lastAssumedPearlLanding = fixedDefaultPearlLanding(activePreSpot);
@@ -306,6 +321,8 @@ public final class KuudraEtherwarpSolver {
                     && playerPos.distanceToSqr(preLandingPlayerPos) >= LANDING_TELEPORT_MIN_DIST_SQ;
             if (movedSignificantly || pendingLandingCaptureTicks == 0) {
                 lastActualLanding = playerPos;
+                // Keep latchedPearlLanding aligned with the final settled landing position.
+                latchedPearlLanding = playerPos;
                 lastLandingDelta = lastAssumedPearlLanding == null
                         ? null
                         : lastActualLanding.subtract(lastAssumedPearlLanding);
@@ -599,6 +616,11 @@ public final class KuudraEtherwarpSolver {
         return String.format(Locale.US, "%.2f, %.2f, %.2f", vec.x, vec.y, vec.z);
     }
 
+    public enum RenderMode {
+        PRE_LOOK,
+        LANDED_TARGET
+    }
+
     public enum TargetSource {
         CONFIG,
         PRE_SPOT,
@@ -628,6 +650,7 @@ public final class KuudraEtherwarpSolver {
     public record StatusSnapshot(
             KuudraConstants.SupplySpot spot,
             TargetSource targetSource,
+            RenderMode mode,
             BlockPos destinationBlock,
             BlockPos resolvedBlock,
             Vec3 latchedPearlLanding,
@@ -639,6 +662,7 @@ public final class KuudraEtherwarpSolver {
     ) {}
 
     public record SolvedTarget(
+            RenderMode mode,
             BlockPos resolvedBlock,
             BlockPos destinationBlock,
             Vec3 pearlLanding,
