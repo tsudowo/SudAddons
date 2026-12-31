@@ -54,8 +54,10 @@ public final class KuudraEtherwarpSolver {
     private static boolean cachedFallback = false;
     private static double cachedDistToDesiredSq = 0.0;
 
-    // One-shot pearl landing tracking
-    private static boolean hadThrownPearlInFlight = false;
+    // One-shot pearl landing tracking (latched once per thrown pearl entity)
+    private static int latchedPearlEntityId = -1;
+    private static Vec3 latchedPearlLanding = null;
+    private static KuudraConstants.SupplySpot lastActiveSpot = null;
     private static int pendingLandingCaptureTicks = 0;
     private static Vec3 preLandingPlayerPos = null;
     private static Vec3 lastAssumedPearlLanding = null;
@@ -64,7 +66,7 @@ public final class KuudraEtherwarpSolver {
 
     private static volatile SolvedTarget currentTarget = null;
     private static volatile StatusSnapshot statusSnapshot =
-            new StatusSnapshot(null, null, null, null, null, null, null, false);
+            new StatusSnapshot(null, TargetSource.FALLBACK, null, null, null, null, null, null, null, false);
 
     private KuudraEtherwarpSolver() {}
 
@@ -82,14 +84,16 @@ public final class KuudraEtherwarpSolver {
         cachedResolvedBlock = null;
         cachedFallback = false;
         cachedDistToDesiredSq = 0.0;
-        hadThrownPearlInFlight = false;
+        latchedPearlEntityId = -1;
+        latchedPearlLanding = null;
+        lastActiveSpot = null;
         pendingLandingCaptureTicks = 0;
         preLandingPlayerPos = null;
         lastAssumedPearlLanding = null;
         lastActualLanding = null;
         lastLandingDelta = null;
         currentTarget = null;
-        statusSnapshot = new StatusSnapshot(null, null, null, null, null, null, null, false);
+        statusSnapshot = new StatusSnapshot(null, TargetSource.FALLBACK, null, null, null, null, null, null, null, false);
     }
 
     public static void onChatMessage(Component message) {
@@ -115,12 +119,15 @@ public final class KuudraEtherwarpSolver {
                 || client.player == null) {
             lastCacheKey = null;
             cachedResolvedBlock = null;
-            hadThrownPearlInFlight = false;
+            latchedPearlEntityId = -1;
+            latchedPearlLanding = null;
+            lastActiveSpot = null;
             pendingLandingCaptureTicks = 0;
             preLandingPlayerPos = null;
             currentTarget = null;
             statusSnapshot = new StatusSnapshot(
-                    null, null, null, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
+                    null, TargetSource.FALLBACK, null, null,
+                    latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
 
@@ -135,21 +142,28 @@ public final class KuudraEtherwarpSolver {
             cachedResolvedBlock = null;
             currentTarget = null;
             statusSnapshot = new StatusSnapshot(
-                    null, null, null, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
+                    null, TargetSource.FALLBACK, null, null,
+                    latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
 
-        // Track live thrown pearl and capture actualLanding once it lands.
-        Vec3 thrownLanding = simulateThrownPearlLanding(level, player);
-        updateLandingCapture(player, playerPos, thrownLanding, resolution.preSpot());
+        // Clear any latched pearl if the active spot changed.
+        if (lastActiveSpot != null && lastActiveSpot != resolution.spot()) {
+            latchedPearlEntityId = -1;
+            latchedPearlLanding = null;
+        }
+        lastActiveSpot = resolution.spot();
+
+        // Latch pearl landing ONCE per thrown pearl entity; never re-simulate every tick while it falls.
+        updatePearlLatchAndCapture(level, player, playerPos, resolution.preSpot());
 
         Vec3 fixedLanding = fixedDefaultPearlLanding(resolution.preSpot());
-        Vec3 assumedLanding = thrownLanding != null
-                ? thrownLanding
+        Vec3 assumedLanding = latchedPearlLanding != null
+                ? latchedPearlLanding
                 : (lastAssumedPearlLanding != null ? lastAssumedPearlLanding : fixedLanding);
-        Vec3 effectiveLanding = lastActualLanding != null
-                ? lastActualLanding
-                : (thrownLanding != null ? thrownLanding : fixedLanding);
+        Vec3 effectiveLanding = latchedPearlLanding != null
+                ? latchedPearlLanding
+                : (lastActualLanding != null ? lastActualLanding : fixedLanding);
 
         Vec3 originEye = effectiveLanding == null
                 ? playerEye
@@ -201,8 +215,10 @@ public final class KuudraEtherwarpSolver {
             currentTarget = null;
             statusSnapshot = new StatusSnapshot(
                     resolution.spot(),
+                    resolution.baseSource(),
                     destinationBlock,
                     null,
+                    latchedPearlLanding,
                     assumedLanding,
                     lastActualLanding,
                     lastLandingDelta,
@@ -229,6 +245,7 @@ public final class KuudraEtherwarpSolver {
             projectedWaypoint = targetTopCenter;
         }
 
+        TargetSource finalSource = cachedFallback ? TargetSource.FALLBACK : resolution.baseSource();
         currentTarget = new SolvedTarget(
                 cachedResolvedBlock,
                 destinationBlock,
@@ -239,8 +256,10 @@ public final class KuudraEtherwarpSolver {
         );
         statusSnapshot = new StatusSnapshot(
                 resolution.spot(),
+                finalSource,
                 destinationBlock,
                 cachedResolvedBlock,
+                latchedPearlLanding,
                 assumedLanding,
                 lastActualLanding,
                 lastLandingDelta,
@@ -249,27 +268,32 @@ public final class KuudraEtherwarpSolver {
         );
     }
 
-    private static void updateLandingCapture(
+    private static void updatePearlLatchAndCapture(
+            ClientLevel level,
             LocalPlayer player,
             Vec3 playerPos,
-            Vec3 thrownLanding,
             KuudraConstants.PreSpotDef activePreSpot
     ) {
-        if (thrownLanding != null) {
-            if (!hadThrownPearlInFlight) {
-                // New pearl thrown: reset previous actual landing capture.
+        ThrownEnderpearl activePearl = findOwnedThrownPearl(level, player);
+        if (activePearl != null) {
+            if (activePearl.getId() != latchedPearlEntityId) {
+                // New pearl spawned: simulate landing ONCE and latch until it despawns or spot/phase resets.
+                latchedPearlEntityId = activePearl.getId();
+                latchedPearlLanding = simulatePearlFlight(level, activePearl);
+                lastAssumedPearlLanding = latchedPearlLanding != null
+                        ? latchedPearlLanding
+                        : fixedDefaultPearlLanding(activePreSpot);
                 lastActualLanding = null;
                 lastLandingDelta = null;
                 preLandingPlayerPos = playerPos;
+                pendingLandingCaptureTicks = 0;
             }
-            hadThrownPearlInFlight = true;
-            pendingLandingCaptureTicks = 0;
-            lastAssumedPearlLanding = thrownLanding;
             return;
         }
 
-        if (hadThrownPearlInFlight) {
-            hadThrownPearlInFlight = false;
+        if (latchedPearlEntityId != -1) {
+            latchedPearlEntityId = -1;
+            latchedPearlLanding = null;
             pendingLandingCaptureTicks = LANDING_CAPTURE_GRACE_TICKS;
             if (lastAssumedPearlLanding == null) {
                 lastAssumedPearlLanding = fixedDefaultPearlLanding(activePreSpot);
@@ -296,6 +320,15 @@ public final class KuudraEtherwarpSolver {
         }
     }
 
+    private static ThrownEnderpearl findOwnedThrownPearl(ClientLevel level, LocalPlayer player) {
+        for (Entity entity : level.entitiesForRendering()) {
+            if (entity instanceof ThrownEnderpearl pearl && pearl.getOwner() == player) {
+                return pearl;
+            }
+        }
+        return null;
+    }
+
     private static DestinationResolution resolveDestination(Vec3 playerPos) {
         String configured = SudConfig.kuudraPreSpot == null
                 ? "AUTO"
@@ -304,10 +337,12 @@ public final class KuudraEtherwarpSolver {
 
         KuudraConstants.PreSpotDef activePreSpot = findNearestPreSpotInRange(playerPos);
         KuudraConstants.SupplySpot spot = null;
+        TargetSource baseSource = TargetSource.FALLBACK;
         if (hasOverride) {
             KuudraConstants.SupplySpot parsed = KuudraConstants.SupplySpot.parse(configured);
             if (parsed != null && !MISSING_SPOTS.contains(parsed)) {
                 spot = parsed;
+                baseSource = TargetSource.CONFIG;
                 KuudraConstants.PreSpotDef overridePre = KuudraConstants.findPreSpot(parsed);
                 if (overridePre != null) {
                     activePreSpot = overridePre;
@@ -318,9 +353,11 @@ public final class KuudraEtherwarpSolver {
         if (spot == null) {
             if (activePreSpot != null) {
                 spot = activePreSpot.spot();
+                baseSource = TargetSource.PRE_SPOT;
             } else {
                 spot = KuudraConstants.SupplySpot.EQUALS;
                 activePreSpot = KuudraConstants.findPreSpot(KuudraConstants.SupplySpot.EQUALS);
+                baseSource = TargetSource.FALLBACK;
             }
         }
 
@@ -336,7 +373,7 @@ public final class KuudraEtherwarpSolver {
         if (destinationBlock == null) {
             return null;
         }
-        return new DestinationResolution(spot, activePreSpot, destinationBlock);
+        return new DestinationResolution(spot, baseSource, activePreSpot, destinationBlock);
     }
 
     private static Vec3 fixedDefaultPearlLanding(KuudraConstants.PreSpotDef activePreSpot) {
@@ -354,29 +391,24 @@ public final class KuudraEtherwarpSolver {
         return null;
     }
 
-    private static Vec3 simulateThrownPearlLanding(ClientLevel level, LocalPlayer player) {
-        for (Entity entity : level.entitiesForRendering()) {
-            if (!(entity instanceof ThrownEnderpearl pearl) || pearl.getOwner() != player) continue;
-
-            Vec3 pos = pearl.position();
-            Vec3 vel = pearl.getDeltaMovement();
-            for (int tick = 0; tick < KuudraConstants.PEARL_SIM_MAX_TICKS; tick++) {
-                Vec3 next = pos.add(vel);
-                BlockHitResult hit = level.clip(new ClipContext(
-                        pos,
-                        next,
-                        ClipContext.Block.COLLIDER,
-                        ClipContext.Fluid.NONE,
-                        pearl
-                ));
-                if (hit.getType() == HitResult.Type.BLOCK) {
-                    return hit.getLocation();
-                }
-                pos = next;
-                vel = vel.scale(KuudraConstants.PEARL_SIM_DRAG);
-                vel = new Vec3(vel.x, vel.y - KuudraConstants.PEARL_SIM_GRAVITY, vel.z);
+    private static Vec3 simulatePearlFlight(ClientLevel level, ThrownEnderpearl pearl) {
+        Vec3 pos = pearl.position();
+        Vec3 vel = pearl.getDeltaMovement();
+        for (int tick = 0; tick < KuudraConstants.PEARL_SIM_MAX_TICKS; tick++) {
+            Vec3 next = pos.add(vel);
+            BlockHitResult hit = level.clip(new ClipContext(
+                    pos,
+                    next,
+                    ClipContext.Block.COLLIDER,
+                    ClipContext.Fluid.NONE,
+                    pearl
+            ));
+            if (hit.getType() == HitResult.Type.BLOCK) {
+                return hit.getLocation();
             }
-            return null;
+            pos = next;
+            vel = vel.scale(KuudraConstants.PEARL_SIM_DRAG);
+            vel = new Vec3(vel.x, vel.y - KuudraConstants.PEARL_SIM_GRAVITY, vel.z);
         }
         return null;
     }
@@ -567,8 +599,16 @@ public final class KuudraEtherwarpSolver {
         return String.format(Locale.US, "%.2f, %.2f, %.2f", vec.x, vec.y, vec.z);
     }
 
+    public enum TargetSource {
+        CONFIG,
+        PRE_SPOT,
+        CLUSTER,
+        FALLBACK
+    }
+
     private record DestinationResolution(
             KuudraConstants.SupplySpot spot,
+            TargetSource baseSource,
             KuudraConstants.PreSpotDef preSpot,
             BlockPos destinationBlock
     ) {}
@@ -587,8 +627,10 @@ public final class KuudraEtherwarpSolver {
 
     public record StatusSnapshot(
             KuudraConstants.SupplySpot spot,
+            TargetSource targetSource,
             BlockPos destinationBlock,
             BlockPos resolvedBlock,
+            Vec3 latchedPearlLanding,
             Vec3 assumedPearlLanding,
             Vec3 actualLanding,
             Vec3 delta,

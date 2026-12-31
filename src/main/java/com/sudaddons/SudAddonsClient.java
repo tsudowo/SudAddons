@@ -235,10 +235,13 @@ public class SudAddonsClient implements ClientModInitializer {
                                         : status.resolvedBlock().toShortString();
                                 ctx.getSource().sendFeedback(Component.literal(
                                         "§6SudAddons§7: spot=§f" + spotText
+                                                + "§7, targetSource=§f" + status.targetSource()
                                                 + "§7, destinationBlock=§f" + destinationText
                                                 + "§7, resolvedBlock=§f" + resolvedText
                                                 + "§7, activeTentacles=§f" + snap.centers().size()
-                                                + "\n§6SudAddons§7: assumedPearlLanding=§f("
+                                                + "\n§6SudAddons§7: latchedPearlLanding=§f("
+                                                + KuudraEtherwarpSolver.fmt(status.latchedPearlLanding()) + ")"
+                                                + "§7, assumedPearlLanding=§f("
                                                 + KuudraEtherwarpSolver.fmt(status.assumedPearlLanding()) + ")"
                                                 + "§7, actualLanding=§f("
                                                 + KuudraEtherwarpSolver.fmt(status.actualLanding()) + ")"
