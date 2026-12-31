@@ -6,14 +6,16 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gizmos.Gizmos;
-import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3f;
 
 /**
  * Renders the single Kuudra etherwarp waypoint:
  * <ul>
- *   <li>In {@link KuudraEtherwarpSolver.RenderMode#PRE_LOOK}: a tight inner frame
- *       (0.50 block span with short corner ticks + tiny center dot) at the projected pre-look point.</li>
+ *   <li>In {@link KuudraEtherwarpSolver.RenderMode#PRE_LOOK}: a compact camera-facing
+ *       corner-tick reticle + tiny center dot at the full projected landing-to-target distance.</li>
  *   <li>In {@link KuudraEtherwarpSolver.RenderMode#LANDED_TARGET}: a subtle top-face outline
  *       directly on the real {@code resolvedBlock} + small center dot.</li>
  * </ul>
@@ -24,20 +26,21 @@ public final class KuudraEtherwarpRenderer {
     private static final int FALLBACK_COLOR = 0xFFFFC845;
     private static final int HOVER_COLOR = 0xFF9BFFCE;
 
-    // Tight inner pre-look reticle (0.50 block span with short corner ticks)
-    private static final double RETICLE_HALF_SPAN = 0.25;
+    // Compact camera-facing pre-look reticle (fixed small world size, appears tiny at full distance)
+    private static final double RETICLE_HALF_SPAN = 0.28;
     private static final double CORNER_TICK_LEN = 0.10;
-    private static final double PRE_LOOK_HOVER_SIZE = 0.50;
+    // Exact hover precision threshold (~0.35 degrees from the center dot)
+    private static final double EXACT_HOVER_COS_ANGLE = Math.cos(Math.toRadians(0.35));
 
     // Subtle landed-target block top-face outline
     private static final double TOP_Y_OFFSET = 0.005;
 
     private static final float BASE_OUTLINE_WIDTH = 2.0f;
     private static final float HOVER_OUTLINE_WIDTH = 3.5f;
-    private static final float BASE_DOT_SIZE = 4.0f;
-    private static final float HOVER_DOT_SIZE = 6.5f;
-    private static final float BASE_TRACER_WIDTH = 1.8f;
-    private static final float HOVER_TRACER_WIDTH = 3.0f;
+    private static final float BASE_DOT_SIZE = 3.5f;
+    private static final float HOVER_DOT_SIZE = 6.0f;
+    private static final float BASE_TRACER_WIDTH = 1.6f;
+    private static final float HOVER_TRACER_WIDTH = 2.8f;
 
     private static boolean registered = false;
 
@@ -68,10 +71,9 @@ public final class KuudraEtherwarpRenderer {
             Vec3 lookDir = Vec3.directionFromRotation(camera.xRot, camera.yRot);
             Vec3 tracerStart = camera.pos.add(lookDir.scale(0.25));
 
-            AABB hoverBox = landed
-                    ? new AABB(block).inflate(0.05)
-                    : AABB.ofSize(aimPoint, PRE_LOOK_HOVER_SIZE, PRE_LOOK_HOVER_SIZE, PRE_LOOK_HOVER_SIZE);
-            boolean hovered = isAimingAtBox(hoverBox, camera.pos, lookDir);
+            boolean hovered = landed
+                    ? isLookingAtBlock(minecraft, block)
+                    : isLookingExactlyAtPoint(camera.pos, lookDir, aimPoint);
 
             int color = hovered
                     ? HOVER_COLOR
@@ -85,7 +87,7 @@ public final class KuudraEtherwarpRenderer {
                 if (landed) {
                     drawTopFaceOutline(block, color, outlineWidth);
                 } else {
-                    drawCornerTickReticle(aimPoint, color, outlineWidth);
+                    drawBillboardCornerReticle(aimPoint, camera, color, outlineWidth);
                 }
                 Gizmos.point(aimPoint, color, dotSize).setAlwaysOnTop();
                 Gizmos.line(tracerStart, aimPoint, color, tracerWidth).setAlwaysOnTop();
@@ -93,26 +95,49 @@ public final class KuudraEtherwarpRenderer {
         });
     }
 
-    private static void drawCornerTickReticle(Vec3 center, int color, float width) {
-        double y = center.y + TOP_Y_OFFSET;
-        double minX = center.x - RETICLE_HALF_SPAN;
-        double maxX = center.x + RETICLE_HALF_SPAN;
-        double minZ = center.z - RETICLE_HALF_SPAN;
-        double maxZ = center.z + RETICLE_HALF_SPAN;
+    /**
+     * Draws a camera-facing square corner-tick reticle so it always appears crisp and flat
+     * to the player instead of foreshortening into edge-on dashes against vertical geometry.
+     */
+    private static void drawBillboardCornerReticle(
+            Vec3 center,
+            CameraRenderState camera,
+            int color,
+            float width
+    ) {
+        Vec3 right;
+        Vec3 up;
+        if (camera.orientation != null) {
+            Vector3f r = camera.orientation.transform(new Vector3f(1.0f, 0.0f, 0.0f));
+            Vector3f u = camera.orientation.transform(new Vector3f(0.0f, 1.0f, 0.0f));
+            right = new Vec3(r.x, r.y, r.z);
+            up = new Vec3(u.x, u.y, u.z);
+        } else {
+            double yawRad = Math.toRadians(camera.yRot);
+            right = new Vec3(-Math.cos(yawRad), 0.0, -Math.sin(yawRad));
+            up = new Vec3(0.0, 1.0, 0.0);
+        }
+
+        double h = RETICLE_HALF_SPAN;
         double t = CORNER_TICK_LEN;
 
-        // (-X, -Z) corner
-        Gizmos.line(new Vec3(minX, y, minZ), new Vec3(minX + t, y, minZ), color, width).setAlwaysOnTop();
-        Gizmos.line(new Vec3(minX, y, minZ), new Vec3(minX, y, minZ + t), color, width).setAlwaysOnTop();
-        // (+X, -Z) corner
-        Gizmos.line(new Vec3(maxX, y, minZ), new Vec3(maxX - t, y, minZ), color, width).setAlwaysOnTop();
-        Gizmos.line(new Vec3(maxX, y, minZ), new Vec3(maxX, y, minZ + t), color, width).setAlwaysOnTop();
-        // (+X, +Z) corner
-        Gizmos.line(new Vec3(maxX, y, maxZ), new Vec3(maxX - t, y, maxZ), color, width).setAlwaysOnTop();
-        Gizmos.line(new Vec3(maxX, y, maxZ), new Vec3(maxX, y, maxZ - t), color, width).setAlwaysOnTop();
-        // (-X, +Z) corner
-        Gizmos.line(new Vec3(minX, y, maxZ), new Vec3(minX + t, y, maxZ), color, width).setAlwaysOnTop();
-        Gizmos.line(new Vec3(minX, y, maxZ), new Vec3(minX, y, maxZ - t), color, width).setAlwaysOnTop();
+        Vec3 tl = center.add(right.scale(-h)).add(up.scale(h));
+        Vec3 tr = center.add(right.scale(h)).add(up.scale(h));
+        Vec3 br = center.add(right.scale(h)).add(up.scale(-h));
+        Vec3 bl = center.add(right.scale(-h)).add(up.scale(-h));
+
+        // Top-left corner
+        Gizmos.line(tl, tl.add(right.scale(t)), color, width).setAlwaysOnTop();
+        Gizmos.line(tl, tl.add(up.scale(-t)), color, width).setAlwaysOnTop();
+        // Top-right corner
+        Gizmos.line(tr, tr.add(right.scale(-t)), color, width).setAlwaysOnTop();
+        Gizmos.line(tr, tr.add(up.scale(-t)), color, width).setAlwaysOnTop();
+        // Bottom-right corner
+        Gizmos.line(br, br.add(right.scale(-t)), color, width).setAlwaysOnTop();
+        Gizmos.line(br, br.add(up.scale(t)), color, width).setAlwaysOnTop();
+        // Bottom-left corner
+        Gizmos.line(bl, bl.add(right.scale(t)), color, width).setAlwaysOnTop();
+        Gizmos.line(bl, bl.add(up.scale(t)), color, width).setAlwaysOnTop();
     }
 
     private static void drawTopFaceOutline(BlockPos block, int color, float width) {
@@ -131,9 +156,16 @@ public final class KuudraEtherwarpRenderer {
         Gizmos.line(c01, c00, color, width).setAlwaysOnTop();
     }
 
-    private static boolean isAimingAtBox(AABB box, Vec3 cameraPos, Vec3 lookDir) {
-        double range = Math.max(1.0, SudConfig.etherwarpMaxRange);
-        Vec3 rayEnd = cameraPos.add(lookDir.scale(range));
-        return box.clip(cameraPos, rayEnd).isPresent();
+    private static boolean isLookingExactlyAtPoint(Vec3 cameraPos, Vec3 lookDir, Vec3 aimPoint) {
+        Vec3 toPoint = aimPoint.subtract(cameraPos);
+        double distSq = toPoint.lengthSqr();
+        if (distSq < 1e-8) return true;
+        double dot = lookDir.dot(toPoint) / Math.sqrt(distSq);
+        return dot >= EXACT_HOVER_COS_ANGLE;
+    }
+
+    private static boolean isLookingAtBlock(Minecraft minecraft, BlockPos targetBlock) {
+        HitResult hit = minecraft.hitResult;
+        return hit instanceof BlockHitResult blockHit && targetBlock.equals(blockHit.getBlockPos());
     }
 }

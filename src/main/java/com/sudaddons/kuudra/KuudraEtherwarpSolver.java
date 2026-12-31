@@ -39,7 +39,6 @@ public final class KuudraEtherwarpSolver {
     private static final int VERTICAL_SEARCH_RADIUS = 4;
     private static final int X_CANNON_VERTICAL_SEARCH_RADIUS = 1;
     private static final double STANDING_EYE_HEIGHT = 1.62;
-    private static final double PROJECTED_MARKER_DISTANCE = 10.0;
     private static final double LANDED_PROXIMITY_DIST_SQ = 4.0;
     private static final int LANDING_CAPTURE_GRACE_TICKS = 6;
     private static final double LANDING_TELEPORT_MIN_DIST_SQ = 9.0;
@@ -247,16 +246,11 @@ public final class KuudraEtherwarpSolver {
         if (mode == RenderMode.LANDED_TARGET) {
             projectedWaypoint = targetTopCenter;
         } else {
-            // Exact post-pearl look direction from effective landing eye to top-center of resolvedBlock.
+            // Exact post-pearl look direction at the full landing-to-target distance (smaller, more precise).
             Vec3 lookOffset = targetTopCenter.subtract(originEye);
-            double lookDistance = lookOffset.length();
-            if (lookDistance > 1e-4) {
-                Vec3 lookDir = lookOffset.scale(1.0 / lookDistance);
-                double markerDist = Math.min(PROJECTED_MARKER_DISTANCE, lookDistance);
-                projectedWaypoint = playerEye.add(lookDir.scale(markerDist));
-            } else {
-                projectedWaypoint = targetTopCenter;
-            }
+            projectedWaypoint = lookOffset.lengthSqr() > 1e-8
+                    ? playerEye.add(lookOffset)
+                    : targetTopCenter;
         }
 
         TargetSource finalSource = cachedFallback ? TargetSource.FALLBACK : resolution.baseSource();
@@ -292,17 +286,24 @@ public final class KuudraEtherwarpSolver {
     ) {
         ThrownEnderpearl activePearl = findOwnedThrownPearl(level, player);
         if (activePearl != null) {
-            if (activePearl.getId() != latchedPearlEntityId) {
-                // New pearl spawned: simulate landing ONCE and latch until it despawns or spot/phase resets.
+            boolean isNewPearl = activePearl.getId() != latchedPearlEntityId;
+            if (isNewPearl) {
                 latchedPearlEntityId = activePearl.getId();
-                latchedPearlLanding = simulatePearlFlight(level, activePearl);
-                lastAssumedPearlLanding = latchedPearlLanding != null
-                        ? latchedPearlLanding
-                        : fixedDefaultPearlLanding(activePreSpot);
                 lastActualLanding = null;
                 lastLandingDelta = null;
                 preLandingPlayerPos = playerPos;
                 pendingLandingCaptureTicks = 0;
+            }
+            // Refine the thrown pearl landing from its live position/velocity while in flight
+            // so initial spawn-tick motion latency doesn't leave the landing permanently offset.
+            // While holding a pearl before throwing, activePearl is null so fixedDefaultPearlLanding is used.
+            Vec3 simulated = simulatePearlFlight(level, activePearl);
+            if (simulated != null) {
+                latchedPearlLanding = simulated;
+                lastAssumedPearlLanding = simulated;
+            } else if (isNewPearl) {
+                latchedPearlLanding = null;
+                lastAssumedPearlLanding = fixedDefaultPearlLanding(activePreSpot);
             }
             return;
         }
