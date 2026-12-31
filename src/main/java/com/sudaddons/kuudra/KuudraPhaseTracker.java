@@ -10,11 +10,12 @@ import java.util.Locale;
 
 /**
  * Kuudra encounter phase detector used to gate tentacle tracking,
- * the etherwarp solver, and the Rend/Ice Spray tracker.
+ * the etherwarp solver, the Rend/Ice Spray tracker, and the Last Breath tracker.
  *
- * <p>Boss lair / Rend tracking activates reliably once the player teleports down
- * below {@link #BOSS_AREA_PLAYER_Y_MAX} (the T5 boss area sits around {@code y = 6})
- * inside the Kuudra arena XZ bounds, with a short debounce to ignore animation frames.
+ * <p>Boss lair / Rend tracking activates once the player teleports down below
+ * {@link #BOSS_AREA_PLAYER_Y_MAX} (the T5 boss area sits around {@code y = 6}),
+ * and stays active until run end ({@code KUUDRA DOWN!} / {@code DEFEAT}),
+ * sustained exit above {@link #BOSS_AREA_EXIT_Y}, world change, or disconnect.
  */
 public final class KuudraPhaseTracker {
     public enum Phase {
@@ -34,13 +35,16 @@ public final class KuudraPhaseTracker {
     }
 
     private static final double BOSS_AREA_PLAYER_Y_MAX = 30.0;
-    private static final double BOSS_AREA_EXIT_Y = 45.0;
+    private static final double BOSS_AREA_EXIT_Y = 65.0;
+    private static final double BOSS_AREA_XZ_RANGE = 100.0;
     private static final double KUUDRA_DROP_Y_THRESHOLD = 60.0;
     private static final int ARRIVAL_DEBOUNCE_TICKS = 3;
+    private static final int EXIT_DEBOUNCE_TICKS = 20;
 
     private static Phase phase = Phase.IDLE;
     private static TrackerState trackerState = TrackerState.IDLE;
     private static int arrivalDebounceTicks = 0;
+    private static int exitDebounceTicks = 0;
     private static boolean manualOverride = false;
     private static ClientLevel lastLevel = null;
 
@@ -66,6 +70,7 @@ public final class KuudraPhaseTracker {
         phase = next == null ? Phase.IDLE : next;
         manualOverride = phase != Phase.IDLE;
         arrivalDebounceTicks = 0;
+        exitDebounceTicks = 0;
         trackerState = phase == Phase.KILL ? TrackerState.ACTIVE : TrackerState.IDLE;
         if (!isTentaclePhaseActive()) {
             KuudraTentacleTracker.reset();
@@ -82,6 +87,7 @@ public final class KuudraPhaseTracker {
         phase = Phase.IDLE;
         trackerState = TrackerState.IDLE;
         arrivalDebounceTicks = 0;
+        exitDebounceTicks = 0;
         manualOverride = false;
         KuudraTentacleTracker.reset();
         KuudraEtherwarpSolver.reset();
@@ -101,6 +107,7 @@ public final class KuudraPhaseTracker {
                 phase = Phase.IDLE;
                 trackerState = TrackerState.IDLE;
                 arrivalDebounceTicks = 0;
+                exitDebounceTicks = 0;
             }
             KuudraTentacleTracker.reset();
             KuudraEtherwarpSolver.reset();
@@ -114,10 +121,12 @@ public final class KuudraPhaseTracker {
             double playerX = client.player.getX();
             double playerY = client.player.getY();
             double playerZ = client.player.getZ();
-            boolean inArena = phase != Phase.IDLE
-                    || KuudraConstants.isWithinArenaXZ(playerX, playerZ);
+            boolean inBossXZ = phase != Phase.IDLE
+                    || (Math.abs(playerX - KuudraConstants.ARENA_CENTER_X) <= BOSS_AREA_XZ_RANGE
+                    && Math.abs(playerZ - KuudraConstants.ARENA_CENTER_Z) <= BOSS_AREA_XZ_RANGE);
 
-            if (inArena && playerY < BOSS_AREA_PLAYER_Y_MAX) {
+            if (inBossXZ && playerY < BOSS_AREA_PLAYER_Y_MAX) {
+                exitDebounceTicks = 0;
                 if (phase != Phase.KILL) {
                     phase = Phase.KILL;
                 }
@@ -132,10 +141,21 @@ public final class KuudraPhaseTracker {
                 return;
             }
 
-            if (trackerState == TrackerState.ACTIVE && playerY >= BOSS_AREA_EXIT_Y) {
-                trackerState = TrackerState.IDLE;
-                arrivalDebounceTicks = 0;
-            } else if (trackerState == TrackerState.ARMED_WAIT_TP && playerY >= BOSS_AREA_PLAYER_Y_MAX) {
+            if (trackerState == TrackerState.ACTIVE) {
+                if (playerY >= BOSS_AREA_EXIT_Y) {
+                    exitDebounceTicks++;
+                    if (exitDebounceTicks >= EXIT_DEBOUNCE_TICKS) {
+                        trackerState = TrackerState.IDLE;
+                        exitDebounceTicks = 0;
+                        arrivalDebounceTicks = 0;
+                    }
+                } else {
+                    exitDebounceTicks = 0;
+                }
+                return;
+            }
+
+            if (trackerState == TrackerState.ARMED_WAIT_TP && playerY >= BOSS_AREA_PLAYER_Y_MAX) {
                 arrivalDebounceTicks = 0;
             }
         }
@@ -165,6 +185,7 @@ public final class KuudraPhaseTracker {
         if (plain.contains("okay adventurers, i will go and fish up kuudra")
                 || plain.contains("i will go and fish up kuudra")) {
             setPhase(Phase.SUPPLIES);
+            LastBreathTracker.reset();
         } else if (plain.contains("omg! great work collecting my supplies")
                 || plain.contains("great work collecting my supplies")) {
             setPhase(Phase.BUILD);
@@ -179,8 +200,8 @@ public final class KuudraPhaseTracker {
                 || plain.contains("whoa! you're doing great! keep it up")) {
             enterKillPhaseArmWaitTp();
         } else if (plain.contains("kuudra down!")
-                || plain.contains("defeat")
-                || plain.contains("you have been teleported")) {
+                || plain.contains("defeat!")
+                || plain.equals("defeat")) {
             setPhase(Phase.END);
         }
     }
@@ -190,6 +211,7 @@ public final class KuudraPhaseTracker {
         phase = Phase.KILL;
         trackerState = TrackerState.ARMED_WAIT_TP;
         arrivalDebounceTicks = 0;
+        exitDebounceTicks = 0;
     }
 
     private static void setPhase(Phase next) {
@@ -198,6 +220,7 @@ public final class KuudraPhaseTracker {
         phase = next;
         trackerState = TrackerState.IDLE;
         arrivalDebounceTicks = 0;
+        exitDebounceTicks = 0;
         boolean nowActive = isTentaclePhaseActive();
         if ((!nowActive && wasActive) || next == Phase.SUPPLIES || next == Phase.END) {
             KuudraTentacleTracker.reset();

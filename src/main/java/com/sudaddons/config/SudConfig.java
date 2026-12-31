@@ -43,6 +43,9 @@ public final class SudConfig {
     public static double etherwarpMaxRange = 61.0;
     public static int etherwarpSearchRadius = 18;
     public static String kuudraPreSpot = "AUTO";
+    public static boolean lastBreathTrackerEnabled = true;
+    public static int lbHudX = 12;
+    public static int lbHudY = 140;
 
     private SudConfig() {}
 
@@ -93,6 +96,10 @@ public final class SudConfig {
                     parseInt(props.getProperty("etherwarpSearchRadius"), 18)));
             kuudraPreSpot = props.getProperty("kuudraPreSpot", "AUTO").trim();
             if (kuudraPreSpot.isBlank()) kuudraPreSpot = "AUTO";
+            lastBreathTrackerEnabled = Boolean.parseBoolean(
+                    props.getProperty("lastBreathTrackerEnabled", "true"));
+            lbHudX = parseInt(props.getProperty("lbHudX"), 12);
+            lbHudY = parseInt(props.getProperty("lbHudY"), 140);
         } catch (IOException ignored) {
         }
     }
@@ -126,6 +133,9 @@ public final class SudConfig {
         props.setProperty("etherwarpMaxRange", String.valueOf(etherwarpMaxRange));
         props.setProperty("etherwarpSearchRadius", String.valueOf(etherwarpSearchRadius));
         props.setProperty("kuudraPreSpot", kuudraPreSpot == null || kuudraPreSpot.isBlank() ? "AUTO" : kuudraPreSpot);
+        props.setProperty("lastBreathTrackerEnabled", String.valueOf(lastBreathTrackerEnabled));
+        props.setProperty("lbHudX", String.valueOf(lbHudX));
+        props.setProperty("lbHudY", String.valueOf(lbHudY));
         try {
             Files.createDirectories(CONFIG_PATH.getParent());
             try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {

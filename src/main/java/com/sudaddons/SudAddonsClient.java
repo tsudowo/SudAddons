@@ -13,6 +13,7 @@ import com.sudaddons.kuudra.KuudraEtherwarpRenderer;
 import com.sudaddons.kuudra.KuudraEtherwarpSolver;
 import com.sudaddons.kuudra.KuudraPhaseTracker;
 import com.sudaddons.kuudra.KuudraTentacleTracker;
+import com.sudaddons.kuudra.LastBreathTracker;
 import com.sudaddons.rend.RendTracker;
 import com.sudaddons.stats.DungeonStatsChecker;
 import com.sudaddons.updater.ReleaseUpdateChecker;
@@ -45,6 +46,11 @@ public class SudAddonsClient implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath("sudaddons", "rend_hud"),
                 SudHudRenderer::renderHud
         );
+        HudElementRegistry.attachElementAfter(
+                VanillaHudElements.HOTBAR,
+                Identifier.fromNamespaceAndPath("sudaddons", "last_breath_hud"),
+                LastBreathTracker::renderHud
+        );
 
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (!overlay) {
@@ -65,6 +71,7 @@ public class SudAddonsClient implements ClientModInitializer {
             }
             KuudraPhaseTracker.tick(client);
             RendTracker.tick(client);
+            LastBreathTracker.tick(client);
             KuudraTentacleTracker.tick(client);
             KuudraEtherwarpSolver.tick(client);
             ReleaseUpdateChecker.showPendingNotice(client);
@@ -140,6 +147,36 @@ public class SudAddonsClient implements ClientModInitializer {
                                                         "§6SudAddons§7: HUD moved to (" + SudConfig.hudX + ", " + SudConfig.hudY + ")."));
                                                 return 1;
                                             }))))
+                    .then(ClientCommands.literal("lb")
+                            .executes(ctx -> {
+                                SudConfig.lastBreathTrackerEnabled = !SudConfig.lastBreathTrackerEnabled;
+                                SudConfig.save();
+                                if (!SudConfig.lastBreathTrackerEnabled) {
+                                    LastBreathTracker.reset();
+                                }
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "§6SudAddons§7: Last Breath Tracker "
+                                                + (SudConfig.lastBreathTrackerEnabled ? "§aON" : "§cOFF") + "§7."));
+                                return 1;
+                            })
+                            .then(ClientCommands.literal("reset").executes(ctx -> {
+                                LastBreathTracker.reset();
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "§6SudAddons§7: Last Breath counter reset."));
+                                return 1;
+                            }))
+                            .then(ClientCommands.literal("pos")
+                                    .then(ClientCommands.argument("x", IntegerArgumentType.integer(0))
+                                            .then(ClientCommands.argument("y", IntegerArgumentType.integer(0))
+                                                    .executes(ctx -> {
+                                                        SudConfig.lbHudX = IntegerArgumentType.getInteger(ctx, "x");
+                                                        SudConfig.lbHudY = IntegerArgumentType.getInteger(ctx, "y");
+                                                        SudConfig.save();
+                                                        ctx.getSource().sendFeedback(Component.literal(
+                                                                "§6SudAddons§7: Last Breath HUD moved to ("
+                                                                        + SudConfig.lbHudX + ", " + SudConfig.lbHudY + ")."));
+                                                        return 1;
+                                                    })))))
                     .then(ClientCommands.literal("etherwarp")
                             .executes(ctx -> {
                                 SudConfig.etherwarpPreLookEnabled = !SudConfig.etherwarpPreLookEnabled;

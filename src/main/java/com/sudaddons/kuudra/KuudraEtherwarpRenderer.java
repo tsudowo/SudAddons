@@ -6,13 +6,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gizmos.Gizmos;
+import net.minecraft.gizmos.TextGizmo;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3f;
 
 /**
- * Renders a single circle waypoint with a dot in the center and ONE tracer line
- * ending at that exact center dot. The circle and dot only change color when the
- * cursor is aimed directly on the center dot.
+ * Renders a single circle waypoint with a dot in the center, a label showing which supply
+ * it targets, and ONE tracer line ending at that exact center dot. The circle and dot only
+ * change color when the cursor is aimed directly on the center dot.
  */
 public final class KuudraEtherwarpRenderer {
     private static final int DIRECT_COLOR = 0xFF22E58B;
@@ -33,6 +34,7 @@ public final class KuudraEtherwarpRenderer {
     private static final float HOVER_DOT_SIZE = 6.0f;
     private static final float BASE_TRACER_WIDTH = 1.6f;
     private static final float HOVER_TRACER_WIDTH = 2.6f;
+    private static final float LABEL_SCALE = 0.85f;
 
     private static boolean registered = false;
 
@@ -72,6 +74,12 @@ public final class KuudraEtherwarpRenderer {
             float dotSize = cursorOnDot ? HOVER_DOT_SIZE : BASE_DOT_SIZE;
             float tracerWidth = cursorOnDot ? HOVER_TRACER_WIDTH : BASE_TRACER_WIDTH;
 
+            String label = target.spot() != null ? target.spot().displayName() : "Supply";
+            Vec3 labelPos = landed
+                    ? aimPoint.add(0.0, 0.55, 0.0)
+                    : aimPoint.add(0.0, PRE_LOOK_CIRCLE_RADIUS + 0.25, 0.0);
+            TextGizmo.Style labelStyle = TextGizmo.Style.forColorAndCentered(color).withScale(LABEL_SCALE);
+
             try (Gizmos.TemporaryCollection ignored =
                          context.levelRenderer().collectPerFrameRenderThreadGizmos()) {
                 if (landed) {
@@ -81,6 +89,7 @@ public final class KuudraEtherwarpRenderer {
                 }
                 Gizmos.point(aimPoint, color, dotSize).setAlwaysOnTop();
                 Gizmos.line(tracerStart, aimPoint, color, tracerWidth).setAlwaysOnTop();
+                Gizmos.billboardText(label, labelPos, labelStyle).setAlwaysOnTop();
             }
         });
     }

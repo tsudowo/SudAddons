@@ -305,6 +305,7 @@ public final class KuudraEtherwarpSolver {
 
         TargetSource finalSource = cachedFallback ? TargetSource.FALLBACK : resolution.baseSource();
         currentTarget = new SolvedTarget(
+                resolution.spot(),
                 mode,
                 cachedResolvedBlock,
                 destinationBlock,
@@ -901,6 +902,7 @@ public final class KuudraEtherwarpSolver {
     ) {}
 
     public record SolvedTarget(
+            KuudraConstants.SupplySpot spot,
             RenderMode mode,
             BlockPos resolvedBlock,
             BlockPos destinationBlock,
