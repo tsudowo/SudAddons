@@ -32,6 +32,12 @@ import java.util.Set;
  * including shots fired by party members, and renders a compact HUD counter.
  */
 public final class LastBreathTracker {
+    public static int lastBoxWidth = 108;
+    public static int lastBoxHeight = 36;
+    private static int unscaledBoxWidth = 108;
+    private static int unscaledBoxHeight = 36;
+    private static double renderedScale = 1.0;
+
     private static final long SHOT_ARROW_MATCH_WINDOW_MS = 450L;
     private static final long ARROW_HIT_MAX_LIFETIME_MS = 2500L;
     private static final long PER_PLAYER_HIT_COOLDOWN_MS = 200L;
@@ -187,18 +193,28 @@ public final class LastBreathTracker {
         boolean activePhase = SudConfig.devDummyMode
                 || (phase != KuudraPhaseTracker.Phase.IDLE && phase != KuudraPhaseTracker.Phase.END);
         if (!activePhase && totalHits == 0) return;
+        renderOverlay(graphics, false, false);
+    }
 
+    public static void renderOverlay(GuiGraphicsExtractor graphics, boolean previewMode, boolean selected) {
+        if (!SudConfig.lastBreathTrackerEnabled && !previewMode) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return;
         Font font = mc.font;
 
-        String header = "§6§lLAST BREATH §8(" + totalHits + ")";
+        int displayTotal = previewMode && totalHits == 0 ? 3 : totalHits;
+        String header = "§6§lLAST BREATH §8(" + displayTotal + ")";
         List<Map.Entry<String, Integer>> entries = new ArrayList<>(HITS_BY_PLAYER.entrySet());
         entries.sort(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue).reversed());
 
         List<String> lines = new ArrayList<>();
         if (entries.isEmpty()) {
-            lines.add("§8No hits yet");
+            if (previewMode) {
+                lines.add("§fPlayerA§7: §b2");
+                lines.add("§fPlayerB§7: §b1");
+            } else {
+                lines.add("§8No hits yet");
+            }
         } else {
             int limit = Math.min(6, entries.size());
             for (int i = 0; i < limit; i++) {
@@ -214,21 +230,61 @@ public final class LastBreathTracker {
         int boxW = Math.max(108, maxWidth + 16);
         int boxH = 22 + lines.size() * 10 + 4;
 
+        unscaledBoxWidth = boxW;
+        unscaledBoxHeight = boxH;
         int screenW = mc.getWindow().getGuiScaledWidth();
         int screenH = mc.getWindow().getGuiScaledHeight();
-        int x = Math.max(0, Math.min(Math.max(0, screenW - boxW), SudConfig.lbHudX));
-        int y = Math.max(0, Math.min(Math.max(0, screenH - boxH), SudConfig.lbHudY));
+        updateScaledBounds(screenW, screenH);
+        clampPosition(screenW, screenH);
 
-        graphics.fill(x, y, x + boxW, y + boxH, 0xAA151D2A);
-        graphics.fill(x, y, x + 3, y + boxH, 0xFF38BDF8);
-        graphics.text(font, header, x + 9, y + 6, 0xFFFFFFFF, true);
-        graphics.fill(x + 9, y + 17, x + boxW - 7, y + 18, 0x553B4758);
+        int x = SudConfig.lbHudX;
+        int y = SudConfig.lbHudY;
+        graphics.pose().pushMatrix();
+        try {
+            graphics.pose().translate(x, y);
+            graphics.pose().scale((float) renderedScale, (float) renderedScale);
 
-        int drawY = y + 21;
-        for (String line : lines) {
-            graphics.text(font, line, x + 9, drawY, 0xFFFFFFFF, true);
-            drawY += 10;
+            if (selected) {
+                graphics.fill(-1, -1, boxW + 1, 0, 0x668FCBFF);
+                graphics.fill(-1, boxH, boxW + 1, boxH + 1, 0x668FCBFF);
+                graphics.fill(-1, 0, 0, boxH, 0x668FCBFF);
+                graphics.fill(boxW, 0, boxW + 1, boxH, 0x668FCBFF);
+            }
+
+            graphics.fill(0, 0, boxW, boxH, 0xAA151D2A);
+            graphics.fill(0, 0, 3, boxH, 0xFF38BDF8);
+            graphics.text(font, header, 9, 6, 0xFFFFFFFF, true);
+            graphics.fill(9, 17, boxW - 7, 18, 0x553B4758);
+
+            int drawY = 21;
+            for (String line : lines) {
+                graphics.text(font, line, 9, drawY, 0xFFFFFFFF, true);
+                drawY += 10;
+            }
+        } finally {
+            graphics.pose().popMatrix();
         }
+    }
+
+    public static void updateScaledBounds(int screenWidth, int screenHeight) {
+        double fitScale = Math.min(
+                screenWidth / (double) unscaledBoxWidth,
+                screenHeight / (double) unscaledBoxHeight
+        );
+        renderedScale = Math.min(SudConfig.lbHudScale, Math.max(0.01, fitScale));
+        lastBoxWidth = (int) Math.ceil(unscaledBoxWidth * renderedScale);
+        lastBoxHeight = (int) Math.ceil(unscaledBoxHeight * renderedScale);
+    }
+
+    public static double getRenderedScale() {
+        return renderedScale;
+    }
+
+    public static void clampPosition(int screenWidth, int screenHeight) {
+        int maxX = Math.max(0, screenWidth - lastBoxWidth);
+        int maxY = Math.max(0, screenHeight - lastBoxHeight);
+        SudConfig.lbHudX = Math.max(0, Math.min(maxX, SudConfig.lbHudX));
+        SudConfig.lbHudY = Math.max(0, Math.min(maxY, SudConfig.lbHudY));
     }
 
     private static String resolveArrowOwner(ClientLevel level, AbstractArrow arrow, long now) {

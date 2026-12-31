@@ -21,8 +21,8 @@ public final class KuudraEtherwarpRenderer {
     private static final int HOVER_COLOR = 0xFF9BFFCE;
 
     private static final int CIRCLE_SEGMENTS = 28;
-    private static final double PRE_LOOK_CIRCLE_RADIUS = 0.28;
-    private static final double LANDED_CIRCLE_RADIUS = 0.42;
+    private static final double PRE_LOOK_CIRCLE_RADIUS = 0.56;
+    private static final double LANDED_CIRCLE_RADIUS = 0.84;
     private static final double TOP_Y_OFFSET = 0.006;
 
     // Very tight hover threshold so the circle only changes color when the cursor is on the dot.

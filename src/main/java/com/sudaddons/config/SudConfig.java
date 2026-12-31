@@ -46,6 +46,7 @@ public final class SudConfig {
     public static boolean lastBreathTrackerEnabled = true;
     public static int lbHudX = 12;
     public static int lbHudY = 140;
+    public static double lbHudScale = 1.0;
 
     private SudConfig() {}
 
@@ -100,6 +101,7 @@ public final class SudConfig {
                     props.getProperty("lastBreathTrackerEnabled", "true"));
             lbHudX = parseInt(props.getProperty("lbHudX"), 12);
             lbHudY = parseInt(props.getProperty("lbHudY"), 140);
+            lbHudScale = parseScale(props.getProperty("lbHudScale"), 1.0);
         } catch (IOException ignored) {
         }
     }
@@ -136,6 +138,7 @@ public final class SudConfig {
         props.setProperty("lastBreathTrackerEnabled", String.valueOf(lastBreathTrackerEnabled));
         props.setProperty("lbHudX", String.valueOf(lbHudX));
         props.setProperty("lbHudY", String.valueOf(lbHudY));
+        props.setProperty("lbHudScale", String.valueOf(lbHudScale));
         try {
             Files.createDirectories(CONFIG_PATH.getParent());
             try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
