@@ -7,6 +7,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
@@ -15,31 +16,33 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Computes a stable post-pearl etherwarp pre-look waypoint anchored to a fixed
- * pearl landing origin (or the player's captured actual landing / live thrown pearl).
+ * Data-driven Kuudra etherwarp pre-look and landed-target solver.
  *
- * <p>1) Resolves the real destination block and runs the 3D tentacle sphere check
- *    and etherwarp block-legality ring search on that real block to get {@code resolvedBlock},
- *    preferring the same platform floor ({@code dy = 0}) before checking adjacent heights.
- * <br>2) Determines the post-pearl eye origin from {@code actualLanding} (when captured),
- *    live thrown pearl landing, or the fixed default landing from {@link KuudraConstants#PRE_SPOTS}.
- * <br>3) Computes the exact look vector from that eye origin to the top center of
- *    {@code resolvedBlock} ({@code x + 0.5, y + 1.0, z + 0.5}) and projects a compact aim point
- *    along that exact ray from {@code player.getEyePosition()}, clamped in distance so it stays
- *    cleanly readable without burying inside terrain.
+ * <p>Only publishes a target once resolved from live supply clusters (excluding
+ * {@link #MISSING_SPOTS} from chat callouts), using static {@link KuudraConstants#SUPPLY_GROUPS}
+ * only as a tiebreaker when matching a live cluster. Clears and suppresses the waypoint
+ * once the player (or landed pearl position) arrives within {@link #ARRIVAL_RANGE_XZ} XZ and
+ * {@link #ARRIVAL_RANGE_Y} Y of {@code resolvedBlock}.
  */
 public final class KuudraEtherwarpSolver {
     private static final int VERTICAL_SEARCH_RADIUS = 4;
     private static final int X_CANNON_VERTICAL_SEARCH_RADIUS = 1;
     private static final double STANDING_EYE_HEIGHT = 1.62;
     private static final double LANDED_PROXIMITY_DIST_SQ = 4.0;
+    private static final double ARRIVAL_RANGE_XZ = 2.5;
+    private static final double ARRIVAL_RANGE_XZ_SQ = ARRIVAL_RANGE_XZ * ARRIVAL_RANGE_XZ;
+    private static final double ARRIVAL_RANGE_Y = 2.0;
+    private static final double CLUSTER_MERGE_RANGE_SQ = 16.0;
+    private static final double SAME_SUPPLY_TOLERANCE_SQ = 4.0;
     private static final int LANDING_CAPTURE_GRACE_TICKS = 6;
     private static final double LANDING_TELEPORT_MIN_DIST_SQ = 9.0;
     private static final Pattern NO_PRE_PATTERN = Pattern.compile(
@@ -53,8 +56,9 @@ public final class KuudraEtherwarpSolver {
     private static BlockPos cachedResolvedBlock = null;
     private static boolean cachedFallback = false;
     private static double cachedDistToDesiredSq = 0.0;
+    private static BlockPos suppressedSupplyBlock = null;
 
-    // One-shot pearl landing tracking (latched once per thrown pearl entity)
+    // Live thrown pearl landing tracking
     private static int latchedPearlEntityId = -1;
     private static Vec3 latchedPearlLanding = null;
     private static KuudraConstants.SupplySpot lastActiveSpot = null;
@@ -66,7 +70,7 @@ public final class KuudraEtherwarpSolver {
 
     private static volatile SolvedTarget currentTarget = null;
     private static volatile StatusSnapshot statusSnapshot =
-            new StatusSnapshot(null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
+            new StatusSnapshot(null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
 
     private KuudraEtherwarpSolver() {}
 
@@ -84,6 +88,7 @@ public final class KuudraEtherwarpSolver {
         cachedResolvedBlock = null;
         cachedFallback = false;
         cachedDistToDesiredSq = 0.0;
+        suppressedSupplyBlock = null;
         latchedPearlEntityId = -1;
         latchedPearlLanding = null;
         lastActiveSpot = null;
@@ -93,7 +98,8 @@ public final class KuudraEtherwarpSolver {
         lastActualLanding = null;
         lastLandingDelta = null;
         currentTarget = null;
-        statusSnapshot = new StatusSnapshot(null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
+        statusSnapshot = new StatusSnapshot(
+                null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null, null, null, null, null, null, false);
     }
 
     public static void onChatMessage(Component message) {
@@ -117,16 +123,15 @@ public final class KuudraEtherwarpSolver {
                 || client == null
                 || client.level == null
                 || client.player == null) {
-            lastCacheKey = null;
-            cachedResolvedBlock = null;
+            clearActiveTarget();
             latchedPearlEntityId = -1;
             latchedPearlLanding = null;
             lastActiveSpot = null;
+            suppressedSupplyBlock = null;
             pendingLandingCaptureTicks = 0;
             preLandingPlayerPos = null;
-            currentTarget = null;
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null,
+                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -136,15 +141,20 @@ public final class KuudraEtherwarpSolver {
         Vec3 playerPos = player.position();
         Vec3 playerEye = player.getEyePosition();
 
-        DestinationResolution resolution = resolveDestination(playerPos);
+        DestinationResolution resolution = resolveDestinationFromLiveState(level, playerPos);
         if (resolution == null) {
-            lastCacheKey = null;
-            cachedResolvedBlock = null;
-            currentTarget = null;
+            clearActiveTarget();
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.FALLBACK, RenderMode.PRE_LOOK, null, null,
+                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
+        }
+
+        BlockPos destinationBlock = resolution.destinationBlock();
+
+        // Clear suppression if the active supply cluster moved/changed.
+        if (suppressedSupplyBlock != null && !isSameSupplyBlock(destinationBlock, suppressedSupplyBlock)) {
+            suppressedSupplyBlock = null;
         }
 
         // Clear any latched pearl if the active spot changed.
@@ -154,8 +164,20 @@ public final class KuudraEtherwarpSolver {
         }
         lastActiveSpot = resolution.spot();
 
-        // Latch pearl landing ONCE per thrown pearl entity; never re-simulate every tick while it falls.
-        updatePearlLatchAndCapture(level, player, playerPos, resolution.preSpot());
+        // Refine thrown pearl landing from live trajectory while in flight;
+        // before throwing, use fixed pre-spot landing when in range (no crosshair drift).
+        boolean newPearlThrown = updatePearlLatchAndCapture(level, player, playerPos, resolution.preSpot());
+        if (newPearlThrown) {
+            suppressedSupplyBlock = null;
+        }
+
+        if (suppressedSupplyBlock != null && isSameSupplyBlock(destinationBlock, suppressedSupplyBlock)) {
+            clearActiveTarget();
+            statusSnapshot = new StatusSnapshot(
+                    resolution.spot(), resolution.baseSource(), RenderMode.PRE_LOOK, destinationBlock, null,
+                    latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
+            return;
+        }
 
         Vec3 fixedLanding = fixedDefaultPearlLanding(resolution.preSpot());
         Vec3 assumedLanding = latchedPearlLanding != null
@@ -169,7 +191,6 @@ public final class KuudraEtherwarpSolver {
                 ? playerEye
                 : new Vec3(effectiveLanding.x, effectiveLanding.y + STANDING_EYE_HEIGHT, effectiveLanding.z);
 
-        BlockPos destinationBlock = resolution.destinationBlock();
         KuudraTentacleTracker.TentacleSnapshot snapshot = KuudraTentacleTracker.snapshot();
         BlockPos originBlock = BlockPos.containing(originEye);
         double safetyMargin = Math.max(0.0, SudConfig.etherwarpSafetyMargin);
@@ -234,6 +255,28 @@ public final class KuudraEtherwarpSolver {
                 cachedResolvedBlock.getY() + 1.0,
                 cachedResolvedBlock.getZ() + 0.5
         );
+
+        // Clear on arrival (player or post-pearl landed position within 2.5 XZ and 2.0 Y).
+        if (hasArrived(playerPos, targetTopCenter)
+                || (lastActualLanding != null && hasArrived(lastActualLanding, targetTopCenter))) {
+            suppressedSupplyBlock = destinationBlock;
+            clearActiveTarget();
+            statusSnapshot = new StatusSnapshot(
+                    resolution.spot(),
+                    resolution.baseSource(),
+                    RenderMode.LANDED_TARGET,
+                    destinationBlock,
+                    null,
+                    latchedPearlLanding,
+                    assumedLanding,
+                    lastActualLanding,
+                    lastLandingDelta,
+                    null,
+                    false
+            );
+            return;
+        }
+
         // Switch cleanly to the real resolvedBlock once landed or within ~2 blocks of latchedPearlLanding.
         Vec3 proximityAnchor = latchedPearlLanding != null ? latchedPearlLanding : effectiveLanding;
         boolean nearLanding = proximityAnchor != null
@@ -278,7 +321,218 @@ public final class KuudraEtherwarpSolver {
         );
     }
 
-    private static void updatePearlLatchAndCapture(
+    private static void clearActiveTarget() {
+        lastCacheKey = null;
+        cachedResolvedBlock = null;
+        cachedFallback = false;
+        cachedDistToDesiredSq = 0.0;
+        currentTarget = null;
+    }
+
+    private static boolean hasArrived(Vec3 pos, Vec3 targetTopCenter) {
+        double dx = pos.x - targetTopCenter.x;
+        double dz = pos.z - targetTopCenter.z;
+        double dy = Math.abs(pos.y - targetTopCenter.y);
+        return (dx * dx + dz * dz) <= ARRIVAL_RANGE_XZ_SQ && dy <= ARRIVAL_RANGE_Y;
+    }
+
+    private static boolean isSameSupplyBlock(BlockPos a, BlockPos b) {
+        double dx = a.getX() - b.getX();
+        double dy = a.getY() - b.getY();
+        double dz = a.getZ() - b.getZ();
+        return (dx * dx + dy * dy + dz * dz) <= SAME_SUPPLY_TOLERANCE_SQ;
+    }
+
+    /**
+     * Resolves a destination strictly from live supply clusters in the arena, excluding
+     * any cluster near a {@link #MISSING_SPOTS} entry. Static {@link KuudraConstants#SUPPLY_GROUPS}
+     * coordinates are used only as a tiebreaker/snap for a detected live cluster, never standalone.
+     */
+    private static DestinationResolution resolveDestinationFromLiveState(
+            ClientLevel level,
+            Vec3 playerPos
+    ) {
+        List<Vec3> clusters = detectLiveSupplyClusters(level);
+        if (clusters.isEmpty()) {
+            return null;
+        }
+
+        String configured = SudConfig.kuudraPreSpot == null
+                ? "AUTO"
+                : SudConfig.kuudraPreSpot.trim().toUpperCase(Locale.ROOT);
+        boolean hasOverride = !"AUTO".equals(configured);
+
+        KuudraConstants.PreSpotDef nearestPreSpot = findNearestPreSpotInRange(playerPos);
+        if (hasOverride) {
+            KuudraConstants.SupplySpot overrideSpot = KuudraConstants.SupplySpot.parse(configured);
+            if (overrideSpot == null || MISSING_SPOTS.contains(overrideSpot)) {
+                return null;
+            }
+            Vec3 matched = findClusterForSpot(clusters, overrideSpot);
+            if (matched == null) {
+                return null;
+            }
+            Vec3 snapped = snapToGroupTiebreaker(overrideSpot, matched);
+            KuudraConstants.PreSpotDef overridePre = KuudraConstants.findPreSpot(overrideSpot);
+            return new DestinationResolution(
+                    overrideSpot,
+                    TargetSource.CONFIG,
+                    overridePre != null ? overridePre : nearestPreSpot,
+                    BlockPos.containing(snapped.x, Math.floor(snapped.y), snapped.z)
+            );
+        }
+
+        // AUTO: choose the best valid live cluster not matching a missing spot.
+        Vec3 bestCluster = null;
+        KuudraConstants.SupplySpot bestSpot = null;
+        boolean bestMatchedGroup = false;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (Vec3 cluster : clusters) {
+            KuudraConstants.SupplySpot matchedSpot = matchClosestSpot(cluster);
+            if (matchedSpot != null && MISSING_SPOTS.contains(matchedSpot)) {
+                continue;
+            }
+            boolean isGroupMatch = matchedSpot != null && isGroupSpot(matchedSpot);
+            double distSq = distanceSqXZ(playerPos, cluster);
+            boolean better = (isGroupMatch && !bestMatchedGroup)
+                    || (isGroupMatch == bestMatchedGroup && distSq < bestDistSq);
+            if (better) {
+                bestCluster = cluster;
+                bestSpot = matchedSpot;
+                bestMatchedGroup = isGroupMatch;
+                bestDistSq = distSq;
+            }
+        }
+
+        if (bestCluster == null) {
+            return null;
+        }
+
+        Vec3 targetPos = bestSpot != null ? snapToGroupTiebreaker(bestSpot, bestCluster) : bestCluster;
+        KuudraConstants.PreSpotDef preSpot = bestSpot != null
+                ? KuudraConstants.findPreSpot(bestSpot)
+                : nearestPreSpot;
+        TargetSource source = preSpot != null && nearestPreSpot != null
+                && preSpot.spot() == nearestPreSpot.spot()
+                ? TargetSource.PRE_SPOT
+                : TargetSource.CLUSTER;
+        return new DestinationResolution(
+                bestSpot,
+                source,
+                preSpot != null ? preSpot : nearestPreSpot,
+                BlockPos.containing(targetPos.x, Math.floor(targetPos.y), targetPos.z)
+        );
+    }
+
+    private static List<Vec3> detectLiveSupplyClusters(ClientLevel level) {
+        List<Vec3> rawPositions = new ArrayList<>();
+        for (Entity entity : level.entitiesForRendering()) {
+            if (!(entity instanceof ArmorStand stand) || !stand.hasCustomName()) continue;
+            Component customName = stand.getCustomName();
+            if (customName == null) continue;
+            String plain = KuudraPhaseTracker.stripFormatting(customName.getString())
+                    .trim()
+                    .toLowerCase(Locale.ROOT);
+            if (!plain.contains("supplies") && !plain.contains("click to pick up")) continue;
+            rawPositions.add(stand.position());
+        }
+        if (rawPositions.isEmpty()) {
+            return List.of();
+        }
+
+        boolean[] visited = new boolean[rawPositions.size()];
+        List<Vec3> clusters = new ArrayList<>();
+        for (int i = 0; i < rawPositions.size(); i++) {
+            if (visited[i]) continue;
+            visited[i] = true;
+            Vec3 seed = rawPositions.get(i);
+            double sumX = seed.x;
+            double sumY = seed.y;
+            double sumZ = seed.z;
+            int count = 1;
+            for (int j = i + 1; j < rawPositions.size(); j++) {
+                if (visited[j]) continue;
+                Vec3 other = rawPositions.get(j);
+                if (distanceSqXZ(seed, other) <= CLUSTER_MERGE_RANGE_SQ) {
+                    visited[j] = true;
+                    sumX += other.x;
+                    sumY += other.y;
+                    sumZ += other.z;
+                    count++;
+                }
+            }
+            clusters.add(new Vec3(sumX / count, Math.floor(sumY / count) - 1.0, sumZ / count));
+        }
+        return clusters;
+    }
+
+    private static Vec3 findClusterForSpot(List<Vec3> clusters, KuudraConstants.SupplySpot spot) {
+        Vec3 best = null;
+        double bestDistSq = KuudraConstants.SUPPLY_MATCH_RANGE_SQ;
+        for (Vec3 cluster : clusters) {
+            for (KuudraConstants.SupplyGroup group : KuudraConstants.SUPPLY_GROUPS) {
+                if (group.spot() != spot) continue;
+                for (Vec3 pos : group.positions()) {
+                    double distSq = distanceSqXZ(cluster, pos);
+                    if (distSq <= bestDistSq) {
+                        bestDistSq = distSq;
+                        best = cluster;
+                    }
+                }
+            }
+            KuudraConstants.PreSpotDef preSpot = KuudraConstants.findPreSpot(spot);
+            if (preSpot != null) {
+                double distSq = distanceSqXZ(cluster, preSpot.pos());
+                if (distSq <= bestDistSq) {
+                    bestDistSq = distSq;
+                    best = cluster;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static KuudraConstants.SupplySpot matchClosestSpot(Vec3 cluster) {
+        KuudraConstants.SupplySpot best = null;
+        double bestDistSq = KuudraConstants.SUPPLY_MATCH_RANGE_SQ;
+        for (KuudraConstants.SupplyGroup group : KuudraConstants.SUPPLY_GROUPS) {
+            for (Vec3 pos : group.positions()) {
+                double distSq = distanceSqXZ(cluster, pos);
+                if (distSq <= bestDistSq) {
+                    bestDistSq = distSq;
+                    best = group.spot();
+                }
+            }
+        }
+        for (KuudraConstants.PreSpotDef preSpot : KuudraConstants.PRE_SPOTS) {
+            double distSq = distanceSqXZ(cluster, preSpot.pos());
+            if (distSq <= bestDistSq) {
+                bestDistSq = distSq;
+                best = preSpot.spot();
+            }
+        }
+        return best;
+    }
+
+    private static boolean isGroupSpot(KuudraConstants.SupplySpot spot) {
+        for (KuudraConstants.SupplyGroup group : KuudraConstants.SUPPLY_GROUPS) {
+            if (group.spot() == spot) return true;
+        }
+        return false;
+    }
+
+    private static Vec3 snapToGroupTiebreaker(KuudraConstants.SupplySpot spot, Vec3 cluster) {
+        for (KuudraConstants.SupplyGroup group : KuudraConstants.SUPPLY_GROUPS) {
+            if (group.spot() == spot) {
+                Vec3 resolved = KuudraConstants.resolveGroupTarget(group, cluster);
+                if (resolved != null) return resolved;
+            }
+        }
+        return cluster;
+    }
+
+    private static boolean updatePearlLatchAndCapture(
             ClientLevel level,
             LocalPlayer player,
             Vec3 playerPos,
@@ -294,9 +548,6 @@ public final class KuudraEtherwarpSolver {
                 preLandingPlayerPos = playerPos;
                 pendingLandingCaptureTicks = 0;
             }
-            // Refine the thrown pearl landing from its live position/velocity while in flight
-            // so initial spawn-tick motion latency doesn't leave the landing permanently offset.
-            // While holding a pearl before throwing, activePearl is null so fixedDefaultPearlLanding is used.
             Vec3 simulated = simulatePearlFlight(level, activePearl);
             if (simulated != null) {
                 latchedPearlLanding = simulated;
@@ -305,7 +556,7 @@ public final class KuudraEtherwarpSolver {
                 latchedPearlLanding = null;
                 lastAssumedPearlLanding = fixedDefaultPearlLanding(activePreSpot);
             }
-            return;
+            return isNewPearl;
         }
 
         if (latchedPearlEntityId != -1) {
@@ -322,7 +573,6 @@ public final class KuudraEtherwarpSolver {
                     && playerPos.distanceToSqr(preLandingPlayerPos) >= LANDING_TELEPORT_MIN_DIST_SQ;
             if (movedSignificantly || pendingLandingCaptureTicks == 0) {
                 lastActualLanding = playerPos;
-                // Keep latchedPearlLanding aligned with the final settled landing position.
                 latchedPearlLanding = playerPos;
                 lastLandingDelta = lastAssumedPearlLanding == null
                         ? null
@@ -336,6 +586,7 @@ public final class KuudraEtherwarpSolver {
                 }
             }
         }
+        return false;
     }
 
     private static ThrownEnderpearl findOwnedThrownPearl(ClientLevel level, LocalPlayer player) {
@@ -347,59 +598,9 @@ public final class KuudraEtherwarpSolver {
         return null;
     }
 
-    private static DestinationResolution resolveDestination(Vec3 playerPos) {
-        String configured = SudConfig.kuudraPreSpot == null
-                ? "AUTO"
-                : SudConfig.kuudraPreSpot.trim().toUpperCase(Locale.ROOT);
-        boolean hasOverride = !"AUTO".equals(configured);
-
-        KuudraConstants.PreSpotDef activePreSpot = findNearestPreSpotInRange(playerPos);
-        KuudraConstants.SupplySpot spot = null;
-        TargetSource baseSource = TargetSource.FALLBACK;
-        if (hasOverride) {
-            KuudraConstants.SupplySpot parsed = KuudraConstants.SupplySpot.parse(configured);
-            if (parsed != null && !MISSING_SPOTS.contains(parsed)) {
-                spot = parsed;
-                baseSource = TargetSource.CONFIG;
-                KuudraConstants.PreSpotDef overridePre = KuudraConstants.findPreSpot(parsed);
-                if (overridePre != null) {
-                    activePreSpot = overridePre;
-                }
-            }
-        }
-
-        if (spot == null) {
-            if (activePreSpot != null) {
-                spot = activePreSpot.spot();
-                baseSource = TargetSource.PRE_SPOT;
-            } else {
-                spot = KuudraConstants.SupplySpot.EQUALS;
-                activePreSpot = KuudraConstants.findPreSpot(KuudraConstants.SupplySpot.EQUALS);
-                baseSource = TargetSource.FALLBACK;
-            }
-        }
-
-        // Default EQUALS -> SQUARE when offline / no explicit override is set.
-        if (!hasOverride && spot == KuudraConstants.SupplySpot.EQUALS) {
-            spot = KuudraConstants.SupplySpot.SQUARE;
-            if (activePreSpot == null) {
-                activePreSpot = KuudraConstants.findPreSpot(KuudraConstants.SupplySpot.EQUALS);
-            }
-        }
-
-        BlockPos destinationBlock = destinationBlockForSpot(spot, playerPos);
-        if (destinationBlock == null) {
-            return null;
-        }
-        return new DestinationResolution(spot, baseSource, activePreSpot, destinationBlock);
-    }
-
     private static Vec3 fixedDefaultPearlLanding(KuudraConstants.PreSpotDef activePreSpot) {
-        KuudraConstants.PreSpotDef preSpot = activePreSpot != null
-                ? activePreSpot
-                : KuudraConstants.findPreSpot(KuudraConstants.SupplySpot.EQUALS);
-        if (preSpot != null && !preSpot.defaults().isEmpty()) {
-            BlockPos landingBlock = preSpot.defaults().getFirst();
+        if (activePreSpot != null && !activePreSpot.defaults().isEmpty()) {
+            BlockPos landingBlock = activePreSpot.defaults().getFirst();
             return new Vec3(
                     landingBlock.getX() + 0.5,
                     landingBlock.getY() + 1.0,
@@ -445,24 +646,6 @@ public final class KuudraEtherwarpSolver {
         return best;
     }
 
-    private static BlockPos destinationBlockForSpot(KuudraConstants.SupplySpot spot, Vec3 playerPos) {
-        if (spot == null) return null;
-        for (KuudraConstants.SupplyGroup group : KuudraConstants.SUPPLY_GROUPS) {
-            if (group.spot() == spot) {
-                Vec3 pos = KuudraConstants.resolveGroupTarget(group, playerPos);
-                if (pos != null) {
-                    return BlockPos.containing(pos.x, Math.floor(pos.y), pos.z);
-                }
-            }
-        }
-        KuudraConstants.PreSpotDef preSpot = KuudraConstants.findPreSpot(spot);
-        if (preSpot != null && !preSpot.defaults().isEmpty()) {
-            return preSpot.defaults().getFirst();
-        }
-        Vec3 square = KuudraConstants.resolveGroupTarget(KuudraConstants.GROUP_SQUARE, playerPos);
-        return square == null ? null : BlockPos.containing(square.x, Math.floor(square.y), square.z);
-    }
-
     /**
      * Checks the destination block first, then searches outward preferring the exact platform
      * floor ({@code dy = 0}) before expanding to adjacent vertical offsets.
@@ -486,14 +669,12 @@ public final class KuudraEtherwarpSolver {
             return new SafeBlockResult(destination, false, 0.0);
         }
 
-        // First pass: stay strictly on the same platform floor (dy = 0).
         SafeBlockResult sameFloor = searchRing(
                 level, originEye, destination, snapshot, dangerRadiusSq, maxRangeSq, searchRadius, 0);
         if (sameFloor != null) {
             return sameFloor;
         }
 
-        // Second pass: expand vertically within maxVerticalRadius (capped to ±1 for X Cannon).
         if (maxVerticalRadius <= 0) {
             return null;
         }

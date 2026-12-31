@@ -16,17 +16,11 @@ public final class SudConfig {
     private static final String LEGACY_COSMETICS_URL =
             "https://raw.githubusercontent.com/tsudowo/SudAddons/master/cosmetics.json";
 
-    public static int hudX = 12;
-    public static int hudY = 48;
-    public static double hudScale = 1.0;
     public static boolean autoUpdateFromReleases = false;
     public static String githubToken = "";
     public static String githubRepoOwner = "tsudowo";
     public static String githubRepoName = "SudAddons";
     public static String cosmeticsRawUrl = DEFAULT_COSMETICS_URL;
-    public static boolean rendHelperEnabled = true;
-    public static boolean hudEnabled = true;
-    public static boolean devDummyMode = false;
     public static boolean debugChat = false;
     public static String hypixelApiKey = "";
     public static boolean statsDebugMode = false;
@@ -37,9 +31,6 @@ public final class SudConfig {
     public static String selectedDungeonFloor = "M7";
     public static boolean showSecrets = true;
     public static boolean showMagicalPower = true;
-    public static double pullBackboneRatio = 0.5;
-    public static double backboneFinalDamageRatio = 0.5;
-    public static int pullGroupingWindowMs = 350;
     public static boolean etherwarpPreLookEnabled = true;
     public static double etherwarpSafetyMargin = 1.5;
     public static double etherwarpMaxRange = 61.0;
@@ -56,9 +47,6 @@ public final class SudConfig {
         Properties props = new Properties();
         try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
             props.load(in);
-            hudX = parseInt(props.getProperty("hudX"), 12);
-            hudY = parseInt(props.getProperty("hudY"), 48);
-            hudScale = parseScale(props.getProperty("hudScale"), 1.0);
             autoUpdateFromReleases = Boolean.parseBoolean(
                     props.getProperty("autoUpdateFromReleases", "false"));
             githubToken = props.getProperty("githubToken", "").trim();
@@ -70,9 +58,6 @@ public final class SudConfig {
             } else {
                 cosmeticsRawUrl = configuredCosmeticsUrl;
             }
-            rendHelperEnabled = Boolean.parseBoolean(props.getProperty("rendHelperEnabled", "true"));
-            hudEnabled = Boolean.parseBoolean(props.getProperty("hudEnabled", "true"));
-            devDummyMode = Boolean.parseBoolean(props.getProperty("devDummyMode", "false"));
             debugChat = Boolean.parseBoolean(props.getProperty("debugChat", "false"));
             hypixelApiKey = props.getProperty("hypixelApiKey", "").trim();
             statsDebugMode = Boolean.parseBoolean(props.getProperty("statsDebugMode", "false"));
@@ -83,11 +68,6 @@ public final class SudConfig {
             selectedDungeonFloor = parseDungeonFloor(props.getProperty("selectedDungeonFloor", "M7"));
             showSecrets = Boolean.parseBoolean(props.getProperty("showSecrets", "true"));
             showMagicalPower = Boolean.parseBoolean(props.getProperty("showMagicalPower", "true"));
-            pullBackboneRatio = parsePositiveDouble(props.getProperty("pullBackboneRatio"), 0.5);
-            backboneFinalDamageRatio = parsePositiveDouble(
-                    props.getProperty("backboneFinalDamageRatio"), 0.5);
-            pullGroupingWindowMs = Math.max(100, Math.min(1000,
-                    parseInt(props.getProperty("pullGroupingWindowMs"), 350)));
             etherwarpPreLookEnabled = Boolean.parseBoolean(
                     props.getProperty("etherwarpPreLookEnabled", "true"));
             etherwarpSafetyMargin = Math.max(0.0, Math.min(15.0,
@@ -104,17 +84,11 @@ public final class SudConfig {
 
     public static void save() {
         Properties props = new Properties();
-        props.setProperty("hudX", String.valueOf(hudX));
-        props.setProperty("hudY", String.valueOf(hudY));
-        props.setProperty("hudScale", String.valueOf(hudScale));
         props.setProperty("autoUpdateFromReleases", String.valueOf(autoUpdateFromReleases));
         props.setProperty("githubToken", githubToken == null ? "" : githubToken);
         props.setProperty("githubRepoOwner", githubRepoOwner == null ? "tsudowo" : githubRepoOwner);
         props.setProperty("githubRepoName", githubRepoName == null ? "SudAddons" : githubRepoName);
         props.setProperty("cosmeticsRawUrl", cosmeticsRawUrl == null ? DEFAULT_COSMETICS_URL : cosmeticsRawUrl);
-        props.setProperty("rendHelperEnabled", String.valueOf(rendHelperEnabled));
-        props.setProperty("hudEnabled", String.valueOf(hudEnabled));
-        props.setProperty("devDummyMode", String.valueOf(devDummyMode));
         props.setProperty("debugChat", String.valueOf(debugChat));
         props.setProperty("hypixelApiKey", hypixelApiKey == null ? "" : hypixelApiKey);
         props.setProperty("statsDebugMode", String.valueOf(statsDebugMode));
@@ -125,9 +99,6 @@ public final class SudConfig {
         props.setProperty("selectedDungeonFloor", parseDungeonFloor(selectedDungeonFloor));
         props.setProperty("showSecrets", String.valueOf(showSecrets));
         props.setProperty("showMagicalPower", String.valueOf(showMagicalPower));
-        props.setProperty("pullBackboneRatio", String.valueOf(pullBackboneRatio));
-        props.setProperty("backboneFinalDamageRatio", String.valueOf(backboneFinalDamageRatio));
-        props.setProperty("pullGroupingWindowMs", String.valueOf(pullGroupingWindowMs));
         props.setProperty("etherwarpPreLookEnabled", String.valueOf(etherwarpPreLookEnabled));
         props.setProperty("etherwarpSafetyMargin", String.valueOf(etherwarpSafetyMargin));
         props.setProperty("etherwarpMaxRange", String.valueOf(etherwarpMaxRange));
@@ -159,15 +130,6 @@ public final class SudConfig {
         };
     }
 
-    private static double parseScale(String val, double fallback) {
-        if (val == null) return fallback;
-        try {
-            return clampHudScale(Double.parseDouble(val.trim()));
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
-    }
-
     private static double parsePositiveDouble(String val, double fallback) {
         if (val == null) return fallback;
         try {
@@ -186,10 +148,5 @@ public final class SudConfig {
         } catch (NumberFormatException e) {
             return fallback;
         }
-    }
-
-    public static double clampHudScale(double scale) {
-        if (!Double.isFinite(scale)) return 1.0;
-        return Math.max(0.5, Math.min(2.0, scale));
     }
 }

@@ -1,8 +1,9 @@
 package com.sudaddons.hud;
 
 import com.sudaddons.config.SudConfig;
+import com.sudaddons.kuudra.KuudraEtherwarpSolver;
+import com.sudaddons.kuudra.KuudraTentacleTracker;
 import com.sudaddons.stats.DungeonStatsSettingsScreen;
-import com.sudaddons.rend.RendTracker;
 import com.sudaddons.updater.ReleaseUpdateChecker;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -13,7 +14,7 @@ import net.minecraft.network.chat.Component;
 
 public class SudConfigScreen extends Screen {
     private static final int PANEL_WIDTH = 250;
-    private static final int PANEL_HEIGHT = 310;
+    private static final int PANEL_HEIGHT = 206;
     private static final int ROW_HEIGHT = 22;
     private static final int ROW_GAP = 4;
 
@@ -44,10 +45,9 @@ public class SudConfigScreen extends Screen {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
 
         graphics.fill(panelX, panelY, panelX + panelWidth, panelY + panelHeight, 0xB0151D2A);
-        graphics.fill(panelX, panelY, panelX + 3, panelY + panelHeight,
-                SudConfig.devDummyMode ? 0xDDB879F7 : 0xDDE5AD4B);
+        graphics.fill(panelX, panelY, panelX + 3, panelY + panelHeight, 0xDDE5AD4B);
         graphics.text(this.font, "§6§lSUDADDONS", panelX + 13, panelY + 8, 0xFFFFFFFF, true);
-        graphics.text(this.font, "§8REND TRACKER SETTINGS", panelX + 14, panelY + 20, 0xFFFFFFFF, true);
+        graphics.text(this.font, "§8MOD SETTINGS", panelX + 14, panelY + 20, 0xFFFFFFFF, true);
         String version = "v" + FabricLoader.getInstance().getModContainer("sudaddons")
                 .map(container -> container.getMetadata().getVersion().getFriendlyString())
                 .orElse("unknown");
@@ -55,17 +55,13 @@ public class SudConfigScreen extends Screen {
                 panelY + 8, 0xFF9AA7B8);
         graphics.fill(panelX + 12, panelY + 34, panelX + panelWidth - 10, panelY + 35, 0x553B4758);
 
-        drawToggleRow(graphics, mouseX, mouseY, 0, "REND HELPER", SudConfig.rendHelperEnabled);
-        drawToggleRow(graphics, mouseX, mouseY, 1, "HUD OVERLAY", SudConfig.hudEnabled);
-        drawToggleRow(graphics, mouseX, mouseY, 2, "DEV DUMMY MODE", SudConfig.devDummyMode);
-        drawToggleRow(graphics, mouseX, mouseY, 3, "DEBUG CHAT", SudConfig.debugChat);
-        drawToggleRow(graphics, mouseX, mouseY, 4, "AUTO UPDATE RELEASES",
+        drawToggleRow(graphics, mouseX, mouseY, 0, "DEBUG CHAT", SudConfig.debugChat);
+        drawToggleRow(graphics, mouseX, mouseY, 1, "AUTO UPDATE RELEASES",
                 SudConfig.autoUpdateFromReleases);
-        drawToggleRow(graphics, mouseX, mouseY, 5, "ETHERWARP PRE-LOOK",
+        drawToggleRow(graphics, mouseX, mouseY, 2, "ETHERWARP PRE-LOOK",
                 SudConfig.etherwarpPreLookEnabled);
-        drawActionRow(graphics, mouseX, mouseY, 6, "EDIT HUD POSITION / SIZE");
-        drawActionRow(graphics, mouseX, mouseY, 7, "DUNGEON STATS SETTINGS");
-        drawActionRow(graphics, mouseX, mouseY, 8, "DONE");
+        drawActionRow(graphics, mouseX, mouseY, 3, "DUNGEON STATS SETTINGS");
+        drawActionRow(graphics, mouseX, mouseY, 4, "DONE");
     }
 
     @Override
@@ -74,46 +70,28 @@ public class SudConfigScreen extends Screen {
             return super.mouseClicked(event, doubleClick);
         }
 
-        for (int row = 0; row < 9; row++) {
+        for (int row = 0; row < 5; row++) {
             if (!isInsideRow(event.x(), event.y(), row)) continue;
             switch (row) {
-                case 0 -> {
-                    SudConfig.rendHelperEnabled = !SudConfig.rendHelperEnabled;
-                    if (SudConfig.rendHelperEnabled && SudConfig.devDummyMode) {
-                        RendTracker.startSession("Dev Dummy Mode");
-                    } else if (!SudConfig.rendHelperEnabled) {
-                        RendTracker.stopSession();
-                    }
-                }
-                case 1 -> SudConfig.hudEnabled = !SudConfig.hudEnabled;
-                case 2 -> {
-                    SudConfig.devDummyMode = !SudConfig.devDummyMode;
-                    if (SudConfig.devDummyMode) {
-                        RendTracker.startSession("Dev Dummy Mode");
-                    } else {
-                        RendTracker.stopSession();
-                    }
-                }
-                case 3 -> SudConfig.debugChat = !SudConfig.debugChat;
-                case 4 -> {
+                case 0 -> SudConfig.debugChat = !SudConfig.debugChat;
+                case 1 -> {
                     SudConfig.autoUpdateFromReleases = !SudConfig.autoUpdateFromReleases;
                     if (SudConfig.autoUpdateFromReleases) {
                         ReleaseUpdateChecker.checkForUpdates();
                     }
                 }
-                case 5 -> {
+                case 2 -> {
                     SudConfig.etherwarpPreLookEnabled = !SudConfig.etherwarpPreLookEnabled;
                     if (!SudConfig.etherwarpPreLookEnabled) {
-                        com.sudaddons.kuudra.KuudraTentacleTracker.reset();
-                        com.sudaddons.kuudra.KuudraEtherwarpSolver.reset();
+                        KuudraTentacleTracker.reset();
+                        KuudraEtherwarpSolver.reset();
                     }
                 }
-                case 6 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
-                case 7 -> Minecraft.getInstance().gui.setScreen(new DungeonStatsSettingsScreen(this));
-                case 8 -> this.onClose();
+                case 3 -> Minecraft.getInstance().gui.setScreen(new DungeonStatsSettingsScreen(this));
+                case 4 -> this.onClose();
                 default -> throw new IllegalStateException("Unexpected settings row: " + row);
             }
-            if (row < 6) SudConfig.save();
+            if (row < 3) SudConfig.save();
             return true;
         }
 
@@ -157,8 +135,7 @@ public class SudConfigScreen extends Screen {
         boolean hovered = isInsideRow(mouseX, mouseY, row);
         graphics.fill(x, y, x + width, y + ROW_HEIGHT,
                 hovered ? 0x883A3444 : 0x662A2D3A);
-        graphics.text(this.font, label, x + 9, y + 7,
-                row == 6 ? 0xFFCBD5E1 : 0xFFE9D5FF, true);
+        graphics.text(this.font, label, x + 9, y + 7, 0xFFE9D5FF, true);
     }
 
     private int rowY(int row) {
