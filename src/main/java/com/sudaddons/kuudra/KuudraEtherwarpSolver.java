@@ -43,6 +43,8 @@ public final class KuudraEtherwarpSolver {
     private static final double ARRIVAL_RANGE_Y = 2.0;
     private static final double CLUSTER_MERGE_RANGE_SQ = 16.0;
     private static final double SAME_SUPPLY_TOLERANCE_SQ = 4.0;
+    // Exclude center-platform drop-off pile holograms (outer supply crates sit well outside r=22).
+    private static final double MIN_SUPPLY_CENTER_DIST_SQ = 22.0 * 22.0;
     private static final int LANDING_CAPTURE_GRACE_TICKS = 6;
     private static final double LANDING_TELEPORT_MIN_DIST_SQ = 9.0;
     private static final Pattern NO_PRE_PATTERN = Pattern.compile(
@@ -393,26 +395,40 @@ public final class KuudraEtherwarpSolver {
             return null;
         }
 
-        // AUTO: choose the best valid live cluster not matching a missing spot.
+        // Keep the locked spot while a pearl is in flight or just landed so flying past the center
+        // never flips the target (e.g. from Square to X Cannon / Shop).
         Vec3 bestCluster = null;
         KuudraConstants.SupplySpot bestSpot = null;
-        boolean bestMatchedGroup = false;
-        double bestDistSq = Double.MAX_VALUE;
-
-        for (Vec3 cluster : clusters) {
-            KuudraConstants.SupplySpot matchedSpot = matchClosestSpot(cluster);
-            if (matchedSpot != null && MISSING_SPOTS.contains(matchedSpot)) {
-                continue;
+        if (lastActiveSpot != null
+                && !MISSING_SPOTS.contains(lastActiveSpot)
+                && (latchedPearlEntityId != -1 || lastActualLanding != null)) {
+            Vec3 lockedMatch = findClusterForSpot(clusters, lastActiveSpot);
+            if (lockedMatch != null) {
+                bestCluster = lockedMatch;
+                bestSpot = lastActiveSpot;
             }
-            boolean isGroupMatch = matchedSpot != null && isGroupSpot(matchedSpot);
-            double distSq = distanceSqXZ(playerPos, cluster);
-            boolean better = (isGroupMatch && !bestMatchedGroup)
-                    || (isGroupMatch == bestMatchedGroup && distSq < bestDistSq);
-            if (better) {
-                bestCluster = cluster;
-                bestSpot = matchedSpot;
-                bestMatchedGroup = isGroupMatch;
-                bestDistSq = distSq;
+        }
+
+        // AUTO: choose the best valid live cluster not matching a missing spot.
+        if (bestCluster == null) {
+            boolean bestMatchedGroup = false;
+            double bestDistSq = Double.MAX_VALUE;
+
+            for (Vec3 cluster : clusters) {
+                KuudraConstants.SupplySpot matchedSpot = matchClosestSpot(cluster);
+                if (matchedSpot != null && MISSING_SPOTS.contains(matchedSpot)) {
+                    continue;
+                }
+                boolean isGroupMatch = matchedSpot != null && isGroupSpot(matchedSpot);
+                double distSq = distanceSqXZ(playerPos, cluster);
+                boolean better = (isGroupMatch && !bestMatchedGroup)
+                        || (isGroupMatch == bestMatchedGroup && distSq < bestDistSq);
+                if (better) {
+                    bestCluster = cluster;
+                    bestSpot = matchedSpot;
+                    bestMatchedGroup = isGroupMatch;
+                    bestDistSq = distSq;
+                }
             }
         }
 
@@ -445,11 +461,21 @@ public final class KuudraEtherwarpSolver {
             String plain = KuudraPhaseTracker.stripFormatting(customName.getString())
                     .trim()
                     .toLowerCase(Locale.ROOT);
-            if (plain.contains("received") || plain.contains("progress") || plain.contains("%")) continue;
+            if (plain.contains("received")
+                    || plain.contains("progress")
+                    || plain.contains("%")
+                    || plain.contains("place")
+                    || plain.contains("put")
+                    || plain.contains("bring")
+                    || plain.contains("drop")) continue;
             if (!plain.contains("supplies")
                     && !plain.contains("supply")
                     && !plain.contains("click to pick up")
                     && !plain.contains("crate")) continue;
+            // Ignore inner center-platform drop-off pile labels.
+            double dx = stand.getX() - KuudraConstants.ARENA_CENTER_X;
+            double dz = stand.getZ() - KuudraConstants.ARENA_CENTER_Z;
+            if (dx * dx + dz * dz < MIN_SUPPLY_CENTER_DIST_SQ) continue;
             rawPositions.add(stand.position());
         }
         if (rawPositions.isEmpty()) {

@@ -9,8 +9,12 @@ import net.minecraft.world.entity.monster.cubemob.AbstractCubeMob;
 import java.util.Locale;
 
 /**
- * Lightweight Kuudra encounter phase detector used to gate tentacle tracking,
- * the etherwarp solver, and post-stun teleport-down arrival state.
+ * Kuudra encounter phase detector used to gate tentacle tracking,
+ * the etherwarp solver, and the Rend/Ice Spray tracker.
+ *
+ * <p>Boss lair / Rend tracking activates reliably once the player teleports down
+ * below {@link #BOSS_AREA_PLAYER_Y_MAX} (the T5 boss area sits around {@code y = 6})
+ * inside the Kuudra arena XZ bounds, with a short debounce to ignore animation frames.
  */
 public final class KuudraPhaseTracker {
     public enum Phase {
@@ -29,13 +33,13 @@ public final class KuudraPhaseTracker {
         ACTIVE
     }
 
-    private static final double LAIR_FLOOR_Y_THRESHOLD = 60.0;
-    private static final double MIN_TP_DROP_BLOCKS = 12.0;
-    private static final int ARRIVAL_DEBOUNCE_TICKS = 4;
+    private static final double BOSS_AREA_PLAYER_Y_MAX = 30.0;
+    private static final double BOSS_AREA_EXIT_Y = 45.0;
+    private static final double KUUDRA_DROP_Y_THRESHOLD = 60.0;
+    private static final int ARRIVAL_DEBOUNCE_TICKS = 3;
 
     private static Phase phase = Phase.IDLE;
     private static TrackerState trackerState = TrackerState.IDLE;
-    private static double armedAtPlayerY = Double.NaN;
     private static int arrivalDebounceTicks = 0;
     private static boolean manualOverride = false;
     private static ClientLevel lastLevel = null;
@@ -62,12 +66,7 @@ public final class KuudraPhaseTracker {
         phase = next == null ? Phase.IDLE : next;
         manualOverride = phase != Phase.IDLE;
         arrivalDebounceTicks = 0;
-        armedAtPlayerY = Double.NaN;
-        if (phase == Phase.KILL) {
-            trackerState = TrackerState.ACTIVE;
-        } else {
-            trackerState = TrackerState.IDLE;
-        }
+        trackerState = phase == Phase.KILL ? TrackerState.ACTIVE : TrackerState.IDLE;
         if (!isTentaclePhaseActive()) {
             KuudraTentacleTracker.reset();
             KuudraEtherwarpSolver.reset();
@@ -82,7 +81,6 @@ public final class KuudraPhaseTracker {
     public static void reset() {
         phase = Phase.IDLE;
         trackerState = TrackerState.IDLE;
-        armedAtPlayerY = Double.NaN;
         arrivalDebounceTicks = 0;
         manualOverride = false;
         KuudraTentacleTracker.reset();
@@ -102,49 +100,59 @@ public final class KuudraPhaseTracker {
             if (!manualOverride) {
                 phase = Phase.IDLE;
                 trackerState = TrackerState.IDLE;
-                armedAtPlayerY = Double.NaN;
                 arrivalDebounceTicks = 0;
             }
             KuudraTentacleTracker.reset();
             KuudraEtherwarpSolver.reset();
         }
-        if (manualOverride || phase == Phase.IDLE || phase == Phase.END) {
+        if (manualOverride || phase == Phase.END) {
             return;
         }
 
-        double playerY = client.player == null ? Double.NaN : client.player.getY();
+        // Primary boss lair detection: player Y drops below y=30 (boss area is around y=6).
+        if (client.player != null) {
+            double playerX = client.player.getX();
+            double playerY = client.player.getY();
+            double playerZ = client.player.getZ();
+            boolean inArena = phase != Phase.IDLE
+                    || KuudraConstants.isWithinArenaXZ(playerX, playerZ);
 
-        // Detect transition from STUN/EATEN into KILL, arming the post-stun teleport-down gate.
-        if (phase == Phase.STUN || phase == Phase.EATEN) {
-            for (Entity entity : client.level.entitiesForRendering()) {
-                if (entity instanceof AbstractCubeMob cube
-                        && cube.getSize() == KuudraConstants.KUUDRA_BOSS_CUBE_SIZE
-                        && cube.getY() < LAIR_FLOOR_Y_THRESHOLD) {
-                    enterKillPhaseArmWaitTp(playerY);
-                    break;
+            if (inArena && playerY < BOSS_AREA_PLAYER_Y_MAX) {
+                if (phase != Phase.KILL) {
+                    phase = Phase.KILL;
                 }
+                if (trackerState != TrackerState.ACTIVE) {
+                    trackerState = TrackerState.ARMED_WAIT_TP;
+                    arrivalDebounceTicks++;
+                    if (arrivalDebounceTicks >= ARRIVAL_DEBOUNCE_TICKS) {
+                        trackerState = TrackerState.ACTIVE;
+                        arrivalDebounceTicks = 0;
+                    }
+                }
+                return;
+            }
+
+            if (trackerState == TrackerState.ACTIVE && playerY >= BOSS_AREA_EXIT_Y) {
+                trackerState = TrackerState.IDLE;
+                arrivalDebounceTicks = 0;
+            } else if (trackerState == TrackerState.ARMED_WAIT_TP && playerY >= BOSS_AREA_PLAYER_Y_MAX) {
+                arrivalDebounceTicks = 0;
             }
         }
 
-        // Wait for confirmed downward teleport-down arrival before activating tracking.
-        if (trackerState == TrackerState.ARMED_WAIT_TP) {
-            if (client.player == null) {
-                arrivalDebounceTicks = 0;
-                return;
-            }
-            if (!Double.isFinite(armedAtPlayerY)) {
-                armedAtPlayerY = playerY;
-            }
-            boolean droppedDown = playerY < LAIR_FLOOR_Y_THRESHOLD
-                    && (armedAtPlayerY - playerY >= MIN_TP_DROP_BLOCKS || playerY < 50.0);
-            if (droppedDown) {
-                arrivalDebounceTicks++;
-                if (arrivalDebounceTicks >= ARRIVAL_DEBOUNCE_TICKS) {
-                    trackerState = TrackerState.ACTIVE;
-                    arrivalDebounceTicks = 0;
+        if (phase == Phase.IDLE) {
+            return;
+        }
+
+        // Also arm ARMED_WAIT_TP early when Kuudra drops below y=60 after stun.
+        if ((phase == Phase.STUN || phase == Phase.EATEN) && trackerState == TrackerState.IDLE) {
+            for (Entity entity : client.level.entitiesForRendering()) {
+                if (entity instanceof AbstractCubeMob cube
+                        && cube.getSize() == KuudraConstants.KUUDRA_BOSS_CUBE_SIZE
+                        && cube.getY() < KUUDRA_DROP_Y_THRESHOLD) {
+                    enterKillPhaseArmWaitTp();
+                    break;
                 }
-            } else {
-                arrivalDebounceTicks = 0;
             }
         }
     }
@@ -169,9 +177,7 @@ public final class KuudraPhaseTracker {
         } else if (plain.contains("i've never seen kuudra like this")
                 || plain.contains("finish him")
                 || plain.contains("whoa! you're doing great! keep it up")) {
-            Minecraft mc = Minecraft.getInstance();
-            double playerY = (mc != null && mc.player != null) ? mc.player.getY() : Double.NaN;
-            enterKillPhaseArmWaitTp(playerY);
+            enterKillPhaseArmWaitTp();
         } else if (plain.contains("kuudra down!")
                 || plain.contains("defeat")
                 || plain.contains("you have been teleported")) {
@@ -179,11 +185,10 @@ public final class KuudraPhaseTracker {
         }
     }
 
-    private static void enterKillPhaseArmWaitTp(double playerY) {
+    private static void enterKillPhaseArmWaitTp() {
         if (phase == Phase.KILL) return;
         phase = Phase.KILL;
         trackerState = TrackerState.ARMED_WAIT_TP;
-        armedAtPlayerY = playerY;
         arrivalDebounceTicks = 0;
     }
 
@@ -192,7 +197,6 @@ public final class KuudraPhaseTracker {
         boolean wasActive = isTentaclePhaseActive();
         phase = next;
         trackerState = TrackerState.IDLE;
-        armedAtPlayerY = Double.NaN;
         arrivalDebounceTicks = 0;
         boolean nowActive = isTentaclePhaseActive();
         if ((!nowActive && wasActive) || next == Phase.SUPPLIES || next == Phase.END) {
