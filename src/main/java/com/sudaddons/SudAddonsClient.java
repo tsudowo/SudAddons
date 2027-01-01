@@ -114,6 +114,30 @@ public class SudAddonsClient implements ClientModInitializer {
                         ctx.getSource().sendFeedback(Component.literal("§6SudAddons§7: Tracker stopped and cleared."));
                         return 1;
                     }))
+                    .then(ClientCommands.literal("minpull")
+                            .executes(ctx -> {
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "§6SudAddons§7: Minimum pull threshold is §f"
+                                                + RendTracker.formatCompact(SudConfig.minPullDamage)
+                                                + "§7. Use /sud minpull <value> (e.g. 1m, 5m, 500k, 0)."));
+                                return 1;
+                            })
+                            .then(ClientCommands.argument("damage", StringArgumentType.word())
+                                    .executes(ctx -> {
+                                        String raw = StringArgumentType.getString(ctx, "damage");
+                                        double parsed = RendTracker.parseDamageValue(raw);
+                                        if (!Double.isFinite(parsed) || parsed < 0.0) {
+                                            ctx.getSource().sendFeedback(Component.literal(
+                                                    "§6SudAddons§7: §cInvalid threshold. Use a number like 1m, 5m, 500k, or 0."));
+                                            return 0;
+                                        }
+                                        SudConfig.minPullDamage = parsed;
+                                        SudConfig.save();
+                                        ctx.getSource().sendFeedback(Component.literal(
+                                                "§6SudAddons§7: Minimum pull threshold set to §f"
+                                                        + RendTracker.formatCompact(SudConfig.minPullDamage) + "§7."));
+                                        return 1;
+                                    })))
                     .then(ClientCommands.literal("update").executes(ctx -> {
                         boolean started = ReleaseUpdateChecker.checkForUpdatesManually();
                         ctx.getSource().sendFeedback(Component.literal(started
@@ -163,6 +187,14 @@ public class SudAddonsClient implements ClientModInitializer {
                                 LastBreathTracker.reset();
                                 ctx.getSource().sendFeedback(Component.literal(
                                         "§6SudAddons§7: Last Breath counter reset."));
+                                return 1;
+                            }))
+                            .then(ClientCommands.literal("hideafterbuild").executes(ctx -> {
+                                SudConfig.lbHideAfterBuild = !SudConfig.lbHideAfterBuild;
+                                SudConfig.save();
+                                ctx.getSource().sendFeedback(Component.literal(
+                                        "§6SudAddons§7: Hide Last Breath after Build "
+                                                + (SudConfig.lbHideAfterBuild ? "§aON" : "§cOFF") + "§7."));
                                 return 1;
                             }))
                             .then(ClientCommands.literal("pos")
@@ -264,6 +296,12 @@ public class SudAddonsClient implements ClientModInitializer {
                                 String spotText = status.spot() == null
                                         ? "none"
                                         : status.spot().name();
+                                String preSpotText = status.assignedPreSpot() == null
+                                        ? "none"
+                                        : status.assignedPreSpot().name();
+                                String missingText = status.missingSpots().isEmpty()
+                                        ? "none"
+                                        : status.missingSpots().toString();
                                 String destinationText = status.destinationBlock() == null
                                         ? "none"
                                         : status.destinationBlock().toShortString();
@@ -274,6 +312,8 @@ public class SudAddonsClient implements ClientModInitializer {
                                         "§6SudAddons§7: mode=§f" + status.mode()
                                                 + "§7, reason=§f" + status.reason()
                                                 + "§7, trackerState=§f" + KuudraPhaseTracker.trackerState()
+                                                + "§7, assignedPre=§f" + preSpotText
+                                                + "§7, missing=§f" + missingText
                                                 + "§7, spot=§f" + spotText
                                                 + "§7, targetSource=§f" + status.targetSource()
                                                 + "§7, resolvedBlock=§f" + resolvedText

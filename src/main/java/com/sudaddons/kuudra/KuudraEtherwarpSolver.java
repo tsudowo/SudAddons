@@ -48,12 +48,13 @@ public final class KuudraEtherwarpSolver {
     private static final int LANDING_CAPTURE_GRACE_TICKS = 6;
     private static final double LANDING_TELEPORT_MIN_DIST_SQ = 9.0;
     private static final Pattern NO_PRE_PATTERN = Pattern.compile(
-            "\\bno\\s+(triangle|tri|equals|eq|=|slash|/|x\\s*cannon|xcannon|cannon|x|shop|square|sq)\\b",
+            "\\bno\\s+(triangle|tri|equals|eq|=|slash|/|x\\s*cannon|xcannon|cannon|x|shop|square|sq)(?![A-Za-z0-9_])",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Set<KuudraConstants.SupplySpot> MISSING_SPOTS =
             EnumSet.noneOf(KuudraConstants.SupplySpot.class);
+    private static KuudraConstants.SupplySpot assignedPreSpot = null;
     private static CacheKey lastCacheKey = null;
     private static BlockPos cachedResolvedBlock = null;
     private static boolean cachedFallback = false;
@@ -72,7 +73,7 @@ public final class KuudraEtherwarpSolver {
 
     private static volatile SolvedTarget currentTarget = null;
     private static volatile StatusSnapshot statusSnapshot =
-            new StatusSnapshot(null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, "idle", null, null, null, null, null, null, null, false);
+            new StatusSnapshot(null, null, Set.of(), TargetSource.CLUSTER, RenderMode.PRE_LOOK, "idle", null, null, null, null, null, null, null, false);
 
     private KuudraEtherwarpSolver() {}
 
@@ -86,6 +87,7 @@ public final class KuudraEtherwarpSolver {
 
     public static void reset() {
         MISSING_SPOTS.clear();
+        assignedPreSpot = null;
         lastCacheKey = null;
         cachedResolvedBlock = null;
         cachedFallback = false;
@@ -101,7 +103,7 @@ public final class KuudraEtherwarpSolver {
         lastLandingDelta = null;
         currentTarget = null;
         statusSnapshot = new StatusSnapshot(
-                null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, "reset", null, null, null, null, null, null, null, false);
+                null, null, Set.of(), TargetSource.CLUSTER, RenderMode.PRE_LOOK, "reset", null, null, null, null, null, null, null, false);
     }
 
     public static void onChatMessage(Component message) {
@@ -129,6 +131,7 @@ public final class KuudraEtherwarpSolver {
                     ? "disabled"
                     : (!KuudraPhaseTracker.isTentaclePhaseActive() ? "no_phase" : "no_client");
             clearActiveTarget();
+            assignedPreSpot = null;
             latchedPearlEntityId = -1;
             latchedPearlLanding = null;
             lastActiveSpot = null;
@@ -136,7 +139,7 @@ public final class KuudraEtherwarpSolver {
             pendingLandingCaptureTicks = 0;
             preLandingPlayerPos = null;
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, reason, null, null,
+                    null, null, missingSnapshot(), TargetSource.CLUSTER, RenderMode.PRE_LOOK, reason, null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -146,11 +149,19 @@ public final class KuudraEtherwarpSolver {
         Vec3 playerPos = player.position();
         Vec3 playerEye = player.getEyePosition();
 
+        // Latch the player's starting pre-spot once near a PRE_SPOT (even if No <pre> is called).
+        if (assignedPreSpot == null) {
+            KuudraConstants.PreSpotDef initialPre = findNearestPreSpotForAssignment(playerPos);
+            if (initialPre != null) {
+                assignedPreSpot = initialPre.spot();
+            }
+        }
+
         DestinationResolution resolution = resolveDestinationFromLiveState(level, playerPos);
         if (resolution == null) {
             clearActiveTarget();
             statusSnapshot = new StatusSnapshot(
-                    null, TargetSource.CLUSTER, RenderMode.PRE_LOOK, "no_live_supplies", null, null,
+                    null, assignedPreSpot, missingSnapshot(), TargetSource.CLUSTER, RenderMode.PRE_LOOK, "no_live_supplies", null, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -179,7 +190,7 @@ public final class KuudraEtherwarpSolver {
         if (suppressedSupplyBlock != null && isSameSupplyBlock(destinationBlock, suppressedSupplyBlock)) {
             clearActiveTarget();
             statusSnapshot = new StatusSnapshot(
-                    resolution.spot(), resolution.baseSource(), RenderMode.PRE_LOOK, "arrived_suppressed", destinationBlock, null,
+                    resolution.spot(), assignedPreSpot, missingSnapshot(), resolution.baseSource(), RenderMode.PRE_LOOK, "arrived_suppressed", destinationBlock, null,
                     latchedPearlLanding, lastAssumedPearlLanding, lastActualLanding, lastLandingDelta, null, false);
             return;
         }
@@ -241,6 +252,8 @@ public final class KuudraEtherwarpSolver {
             currentTarget = null;
             statusSnapshot = new StatusSnapshot(
                     resolution.spot(),
+                    assignedPreSpot,
+                    missingSnapshot(),
                     resolution.baseSource(),
                     RenderMode.PRE_LOOK,
                     "no_safe_block",
@@ -269,6 +282,8 @@ public final class KuudraEtherwarpSolver {
             clearActiveTarget();
             statusSnapshot = new StatusSnapshot(
                     resolution.spot(),
+                    assignedPreSpot,
+                    missingSnapshot(),
                     resolution.baseSource(),
                     RenderMode.LANDED_TARGET,
                     "arrived_suppressed",
@@ -316,6 +331,8 @@ public final class KuudraEtherwarpSolver {
         );
         statusSnapshot = new StatusSnapshot(
                 resolution.spot(),
+                assignedPreSpot,
+                missingSnapshot(),
                 finalSource,
                 mode,
                 "ok",
@@ -400,6 +417,7 @@ public final class KuudraEtherwarpSolver {
         // never flips the target (e.g. from Square to X Cannon / Shop).
         Vec3 bestCluster = null;
         KuudraConstants.SupplySpot bestSpot = null;
+        boolean matchedSecondRole = false;
         if (lastActiveSpot != null
                 && !MISSING_SPOTS.contains(lastActiveSpot)
                 && (latchedPearlEntityId != -1 || lastActualLanding != null)) {
@@ -410,7 +428,25 @@ public final class KuudraEtherwarpSolver {
             }
         }
 
-        // AUTO: choose the best valid live cluster not matching a missing spot.
+        // AUTO: prioritize the standard second-crate role for the player's assigned pre-spot,
+        // taking MISSING_SPOTS (No <pre> callouts) into account.
+        if (bestCluster == null && assignedPreSpot != null) {
+            List<KuudraConstants.SupplySpot> rolePriorities =
+                    KuudraConstants.resolveSecondCratePriorities(assignedPreSpot, MISSING_SPOTS);
+            for (KuudraConstants.SupplySpot roleSpot : rolePriorities) {
+                if (MISSING_SPOTS.contains(roleSpot)) continue;
+                Vec3 roleCluster = findClusterForSpot(clusters, roleSpot);
+                if (roleCluster != null) {
+                    bestCluster = roleCluster;
+                    bestSpot = roleSpot;
+                    matchedSecondRole = true;
+                    break;
+                }
+            }
+        }
+
+        // Fallback when assigned second crate isn't present/already cleared: pick the best valid
+        // live cluster not matching a missing spot.
         if (bestCluster == null) {
             boolean bestMatchedGroup = false;
             double bestDistSq = Double.MAX_VALUE;
@@ -438,13 +474,19 @@ public final class KuudraEtherwarpSolver {
         }
 
         Vec3 targetPos = bestSpot != null ? snapToGroupTiebreaker(bestSpot, bestCluster) : bestCluster;
-        KuudraConstants.PreSpotDef preSpot = bestSpot != null
-                ? KuudraConstants.findPreSpot(bestSpot)
-                : nearestPreSpot;
-        TargetSource source = preSpot != null && nearestPreSpot != null
-                && preSpot.spot() == nearestPreSpot.spot()
-                ? TargetSource.PRE_SPOT
-                : TargetSource.CLUSTER;
+        KuudraConstants.PreSpotDef assignedPreDef = KuudraConstants.findPreSpot(assignedPreSpot);
+        KuudraConstants.PreSpotDef preSpot = assignedPreDef != null
+                ? assignedPreDef
+                : (bestSpot != null ? KuudraConstants.findPreSpot(bestSpot) : nearestPreSpot);
+        TargetSource source;
+        if (matchedSecondRole) {
+            source = TargetSource.SECOND_ROLE;
+        } else if (preSpot != null && nearestPreSpot != null
+                && preSpot.spot() == nearestPreSpot.spot()) {
+            source = TargetSource.PRE_SPOT;
+        } else {
+            source = TargetSource.CLUSTER;
+        }
         return new DestinationResolution(
                 bestSpot,
                 source,
@@ -575,8 +617,11 @@ public final class KuudraEtherwarpSolver {
     }
 
     private static Vec3 explicitSpotDestination(KuudraConstants.SupplySpot spot, Vec3 playerPos) {
+        KuudraConstants.SupplySpot groupSpot = spot == KuudraConstants.SupplySpot.X
+                ? KuudraConstants.SupplySpot.X_CANNON
+                : spot;
         for (KuudraConstants.SupplyGroup group : KuudraConstants.SUPPLY_GROUPS) {
-            if (group.spot() == spot) {
+            if (group.spot() == groupSpot) {
                 Vec3 resolved = KuudraConstants.resolveGroupTarget(group, playerPos);
                 if (resolved != null) return resolved;
             }
@@ -689,6 +734,19 @@ public final class KuudraEtherwarpSolver {
         return null;
     }
 
+    private static KuudraConstants.PreSpotDef findNearestPreSpotForAssignment(Vec3 playerPos) {
+        KuudraConstants.PreSpotDef best = null;
+        double bestDistSq = KuudraConstants.PRE_RANGE_SQ;
+        for (KuudraConstants.PreSpotDef def : KuudraConstants.PRE_SPOTS) {
+            double distSq = distanceSqXZ(playerPos, def.pos());
+            if (distSq <= bestDistSq) {
+                bestDistSq = distSq;
+                best = def;
+            }
+        }
+        return best;
+    }
+
     private static KuudraConstants.PreSpotDef findNearestPreSpotInRange(Vec3 playerPos) {
         KuudraConstants.PreSpotDef best = null;
         double bestDistSq = KuudraConstants.PRE_RANGE_SQ;
@@ -701,6 +759,10 @@ public final class KuudraEtherwarpSolver {
             }
         }
         return best;
+    }
+
+    private static Set<KuudraConstants.SupplySpot> missingSnapshot() {
+        return MISSING_SPOTS.isEmpty() ? Set.of() : Set.copyOf(EnumSet.copyOf(MISSING_SPOTS));
     }
 
     /**
@@ -862,6 +924,7 @@ public final class KuudraEtherwarpSolver {
 
     public enum TargetSource {
         CONFIG,
+        SECOND_ROLE,
         PRE_SPOT,
         CLUSTER,
         FALLBACK
@@ -888,6 +951,8 @@ public final class KuudraEtherwarpSolver {
 
     public record StatusSnapshot(
             KuudraConstants.SupplySpot spot,
+            KuudraConstants.SupplySpot assignedPreSpot,
+            Set<KuudraConstants.SupplySpot> missingSpots,
             TargetSource targetSource,
             RenderMode mode,
             String reason,

@@ -190,10 +190,20 @@ public final class LastBreathTracker {
     public static void renderHud(GuiGraphicsExtractor graphics, DeltaTracker delta) {
         if (!SudConfig.lastBreathTrackerEnabled) return;
         KuudraPhaseTracker.Phase phase = KuudraPhaseTracker.phase();
+        if (SudConfig.lbHideAfterBuild && !SudConfig.devDummyMode && isAfterBuildPhase(phase)) {
+            return;
+        }
         boolean activePhase = SudConfig.devDummyMode
                 || (phase != KuudraPhaseTracker.Phase.IDLE && phase != KuudraPhaseTracker.Phase.END);
         if (!activePhase && totalHits == 0) return;
         renderOverlay(graphics, false, false);
+    }
+
+    private static boolean isAfterBuildPhase(KuudraPhaseTracker.Phase phase) {
+        return phase == KuudraPhaseTracker.Phase.EATEN
+                || phase == KuudraPhaseTracker.Phase.STUN
+                || phase == KuudraPhaseTracker.Phase.KILL
+                || phase == KuudraPhaseTracker.Phase.END;
     }
 
     public static void renderOverlay(GuiGraphicsExtractor graphics, boolean previewMode, boolean selected) {

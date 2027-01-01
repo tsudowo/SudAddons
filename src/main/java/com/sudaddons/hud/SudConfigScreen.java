@@ -15,7 +15,7 @@ import net.minecraft.network.chat.Component;
 
 public class SudConfigScreen extends Screen {
     private static final int PANEL_WIDTH = 250;
-    private static final int PANEL_HEIGHT = 336;
+    private static final int PANEL_HEIGHT = 362;
     private static final int ROW_HEIGHT = 22;
     private static final int ROW_GAP = 4;
 
@@ -67,9 +67,11 @@ public class SudConfigScreen extends Screen {
                 SudConfig.etherwarpPreLookEnabled);
         drawToggleRow(graphics, mouseX, mouseY, 6, "LAST BREATH TRACKER",
                 SudConfig.lastBreathTrackerEnabled);
-        drawActionRow(graphics, mouseX, mouseY, 7, "EDIT HUD POSITION / SIZE");
-        drawActionRow(graphics, mouseX, mouseY, 8, "DUNGEON STATS SETTINGS");
-        drawActionRow(graphics, mouseX, mouseY, 9, "DONE");
+        drawToggleRow(graphics, mouseX, mouseY, 7, "HIDE LB AFTER BUILD",
+                SudConfig.lbHideAfterBuild);
+        drawActionRow(graphics, mouseX, mouseY, 8, "EDIT HUD POSITION / SIZE");
+        drawActionRow(graphics, mouseX, mouseY, 9, "DUNGEON STATS SETTINGS");
+        drawActionRow(graphics, mouseX, mouseY, 10, "DONE");
     }
 
     @Override
@@ -78,7 +80,7 @@ public class SudConfigScreen extends Screen {
             return super.mouseClicked(event, doubleClick);
         }
 
-        for (int row = 0; row < 10; row++) {
+        for (int row = 0; row < 11; row++) {
             if (!isInsideRow(event.x(), event.y(), row)) continue;
             switch (row) {
                 case 0 -> {
@@ -118,12 +120,13 @@ public class SudConfigScreen extends Screen {
                         com.sudaddons.kuudra.LastBreathTracker.reset();
                     }
                 }
-                case 7 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
-                case 8 -> Minecraft.getInstance().gui.setScreen(new DungeonStatsSettingsScreen(this));
-                case 9 -> this.onClose();
+                case 7 -> SudConfig.lbHideAfterBuild = !SudConfig.lbHideAfterBuild;
+                case 8 -> Minecraft.getInstance().gui.setScreen(new HudEditScreen());
+                case 9 -> Minecraft.getInstance().gui.setScreen(new DungeonStatsSettingsScreen(this));
+                case 10 -> this.onClose();
                 default -> throw new IllegalStateException("Unexpected settings row: " + row);
             }
-            if (row < 7) SudConfig.save();
+            if (row < 8) SudConfig.save();
             return true;
         }
 
@@ -168,7 +171,7 @@ public class SudConfigScreen extends Screen {
         graphics.fill(x, y, x + width, y + ROW_HEIGHT,
                 hovered ? 0x883A3444 : 0x662A2D3A);
         graphics.text(this.font, label, x + 9, y + 7,
-                row == 7 ? 0xFFCBD5E1 : 0xFFE9D5FF, true);
+                row == 8 ? 0xFFCBD5E1 : 0xFFE9D5FF, true);
     }
 
     private int rowY(int row) {

@@ -5,6 +5,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Single source of truth for Kuudra tentacle, bridge, pre-spot, supply-group,
@@ -149,6 +150,50 @@ public final class KuudraConstants {
         return null;
     }
 
+    /**
+     * Standard Kuudra second-crate role priority for a player's assigned pre-spot given the
+     * {@code missingSpots} reported via {@code No <pre>} party callouts.
+     *
+     * <p>Centralized here so role assignments can be adjusted in one place:
+     * <ul>
+     *   <li>{@code TRIANGLE} -> {@code SHOP}</li>
+     *   <li>{@code SLASH} -> {@code SQUARE}</li>
+     *   <li>{@code X} -> {@code X_CANNON}</li>
+     *   <li>{@code SHOP} -> {@code SHOP}</li>
+     *   <li>{@code EQUALS} -> covers whichever pre did not spawn ({@code TRIANGLE -> SHOP},
+     *       {@code SLASH -> SQUARE}, {@code X -> X_CANNON}), otherwise defaults to
+     *       {@code [SHOP, X_CANNON, SQUARE]}</li>
+     * </ul>
+     */
+    public static List<SupplySpot> resolveSecondCratePriorities(
+            SupplySpot assignedPre,
+            Set<SupplySpot> missingSpots
+    ) {
+        if (assignedPre == null) {
+            return List.of();
+        }
+        Set<SupplySpot> missing = missingSpots == null ? Set.of() : missingSpots;
+        return switch (assignedPre) {
+            case TRIANGLE -> List.of(SupplySpot.SHOP);
+            case SLASH -> List.of(SupplySpot.SQUARE);
+            case X, X_CANNON -> List.of(SupplySpot.X_CANNON);
+            case SHOP -> List.of(SupplySpot.SHOP);
+            case SQUARE -> List.of(SupplySpot.SQUARE);
+            case EQUALS -> {
+                if (missing.contains(SupplySpot.TRIANGLE)) {
+                    yield List.of(SupplySpot.SHOP, SupplySpot.X_CANNON, SupplySpot.SQUARE);
+                }
+                if (missing.contains(SupplySpot.SLASH)) {
+                    yield List.of(SupplySpot.SQUARE, SupplySpot.SHOP, SupplySpot.X_CANNON);
+                }
+                if (missing.contains(SupplySpot.X)) {
+                    yield List.of(SupplySpot.X_CANNON, SupplySpot.SHOP, SupplySpot.SQUARE);
+                }
+                yield List.of(SupplySpot.SHOP, SupplySpot.X_CANNON, SupplySpot.SQUARE);
+            }
+        };
+    }
+
     public static Vec3 resolveGroupTarget(SupplyGroup group, Vec3 reference) {
         if (group == null || group.positions().isEmpty()) return null;
         if (group.positions().size() == 1 || group.splitAxis() == SplitAxis.NONE) {
@@ -190,6 +235,7 @@ public final class KuudraConstants {
         TRIANGLE("Triangle"),
         SLASH("Slash"),
         EQUALS("Equals"),
+        X("X"),
         X_CANNON("X Cannon"),
         SQUARE("Square");
 
@@ -213,7 +259,8 @@ public final class KuudraConstants {
                 case "TRI", "TRIANGLE" -> TRIANGLE;
                 case "/", "SLASH" -> SLASH;
                 case "=", "EQ", "EQUALS" -> EQUALS;
-                case "X", "XCANNON", "X_CANNON", "CANNON" -> X_CANNON;
+                case "X" -> X;
+                case "XCANNON", "X_CANNON", "CANNON" -> X_CANNON;
                 case "SQ", "SQUARE" -> SQUARE;
                 default -> null;
             };

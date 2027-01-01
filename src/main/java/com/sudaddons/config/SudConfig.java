@@ -38,12 +38,14 @@ public final class SudConfig {
     public static boolean showSecrets = true;
     public static boolean showMagicalPower = true;
     public static int pullGroupingWindowMs = 220;
+    public static double minPullDamage = 1_000_000.0;
     public static boolean etherwarpPreLookEnabled = true;
     public static double etherwarpSafetyMargin = 1.5;
     public static double etherwarpMaxRange = 61.0;
     public static int etherwarpSearchRadius = 18;
     public static String kuudraPreSpot = "AUTO";
     public static boolean lastBreathTrackerEnabled = true;
+    public static boolean lbHideAfterBuild = false;
     public static int lbHudX = 12;
     public static int lbHudY = 140;
     public static double lbHudScale = 1.0;
@@ -87,6 +89,8 @@ public final class SudConfig {
             showMagicalPower = Boolean.parseBoolean(props.getProperty("showMagicalPower", "true"));
             pullGroupingWindowMs = Math.max(100, Math.min(1000,
                     parseInt(props.getProperty("pullGroupingWindowMs"), 220)));
+            minPullDamage = Math.max(0.0,
+                    parseNonNegativeDouble(props.getProperty("minPullDamage"), 1_000_000.0));
             etherwarpPreLookEnabled = Boolean.parseBoolean(
                     props.getProperty("etherwarpPreLookEnabled", "true"));
             etherwarpSafetyMargin = Math.max(0.0, Math.min(15.0,
@@ -99,6 +103,8 @@ public final class SudConfig {
             if (kuudraPreSpot.isBlank()) kuudraPreSpot = "AUTO";
             lastBreathTrackerEnabled = Boolean.parseBoolean(
                     props.getProperty("lastBreathTrackerEnabled", "true"));
+            lbHideAfterBuild = Boolean.parseBoolean(
+                    props.getProperty("lbHideAfterBuild", "false"));
             lbHudX = parseInt(props.getProperty("lbHudX"), 12);
             lbHudY = parseInt(props.getProperty("lbHudY"), 140);
             lbHudScale = parseScale(props.getProperty("lbHudScale"), 1.0);
@@ -130,12 +136,14 @@ public final class SudConfig {
         props.setProperty("showSecrets", String.valueOf(showSecrets));
         props.setProperty("showMagicalPower", String.valueOf(showMagicalPower));
         props.setProperty("pullGroupingWindowMs", String.valueOf(pullGroupingWindowMs));
+        props.setProperty("minPullDamage", String.valueOf(minPullDamage));
         props.setProperty("etherwarpPreLookEnabled", String.valueOf(etherwarpPreLookEnabled));
         props.setProperty("etherwarpSafetyMargin", String.valueOf(etherwarpSafetyMargin));
         props.setProperty("etherwarpMaxRange", String.valueOf(etherwarpMaxRange));
         props.setProperty("etherwarpSearchRadius", String.valueOf(etherwarpSearchRadius));
         props.setProperty("kuudraPreSpot", kuudraPreSpot == null || kuudraPreSpot.isBlank() ? "AUTO" : kuudraPreSpot);
         props.setProperty("lastBreathTrackerEnabled", String.valueOf(lastBreathTrackerEnabled));
+        props.setProperty("lbHideAfterBuild", String.valueOf(lbHideAfterBuild));
         props.setProperty("lbHudX", String.valueOf(lbHudX));
         props.setProperty("lbHudY", String.valueOf(lbHudY));
         props.setProperty("lbHudScale", String.valueOf(lbHudScale));

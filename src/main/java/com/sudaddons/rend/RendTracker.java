@@ -1909,6 +1909,11 @@ public final class RendTracker {
             debug("Pull candidate skipped: damage was not a positive finite value.");
             return;
         }
+        if (!SudConfig.devDummyMode && damage < SudConfig.minPullDamage) {
+            debug("Pull candidate skipped: " + formatCompact(damage)
+                    + " is below minimum pull threshold (" + formatCompact(SudConfig.minPullDamage) + ").");
+            return;
+        }
         resolveRecentBackboneRetroactively(target.getId(), now, "Pull classification");
         if (entityId >= 0 && resolvedBackboneEntityIds.contains(entityId)) {
             return;
@@ -1989,7 +1994,8 @@ public final class RendTracker {
         PendingPull completed = pendingPull;
         pendingPull = null;
         if (!passesPullRelativeThreshold(completed)) {
-            debug("Pull group rejected: non-positive damage.");
+            debug("Pull group rejected: " + formatCompact(completed.damage)
+                    + " is below minimum pull threshold (" + formatCompact(SudConfig.minPullDamage) + ").");
             return;
         }
 
@@ -2033,7 +2039,8 @@ public final class RendTracker {
     }
 
     private static boolean passesPullRelativeThreshold(PendingPull group) {
-        return Double.isFinite(group.damage) && group.damage > 0.0;
+        if (!Double.isFinite(group.damage) || group.damage <= 0.0) return false;
+        return SudConfig.devDummyMode || group.damage >= SudConfig.minPullDamage;
     }
 
     private static void refreshPullRows() {
@@ -2049,7 +2056,7 @@ public final class RendTracker {
                 + " (" + getElapsedFormattedAt(group.firstHitMs) + ")";
     }
 
-    private static double parseDamageValue(String value) {
+    public static double parseDamageValue(String value) {
         Matcher matcher = DAMAGE_PATTERN.matcher(stripFormatting(value));
         if (!matcher.matches()) return Double.NaN;
         String normalized = matcher.group(1).replace(",", "").replaceAll("\\s+", "").trim()
@@ -2671,7 +2678,7 @@ public final class RendTracker {
                 && red <= 224;
     }
 
-    private static String formatCompact(double value) {
+    public static String formatCompact(double value) {
         if (value >= 1_000_000_000.0) return String.format(Locale.US, "%.2fB", value / 1_000_000_000.0);
         if (value >= 1_000_000.0) return String.format(Locale.US, "%.2fM", value / 1_000_000.0);
         if (value >= 1_000.0) return String.format(Locale.US, "%.1fK", value / 1_000.0);
