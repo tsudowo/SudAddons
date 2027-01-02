@@ -658,7 +658,7 @@ public final class RendTracker {
             targetLabel = SudConfig.devDummyMode ? "No Dummy Found" : "Searching Kuudra...";
         }
 
-        pruneCombatState(now);
+        pruneCombatState(level, now);
         boolean arrowCountDecreased = target != null
                 && target.getId() == lastTargetId
                 && target.getArrowCount() < lastTargetArrowCount;
@@ -855,11 +855,16 @@ public final class RendTracker {
 
         evaluatePendingIceSprays(level, target, now);
         flushPendingPullIfExpired(now);
+        currentDamageTrace = null;
 
         if (seenEntityIds.size() > 5000) {
             seenEntityIds.clear();
-            seenBoneEntityIds.clear();
             consumedHologramTimes.clear();
+        }
+        if (seenBoneEntityIds.size() > 5000) {
+            seenBoneEntityIds.clear();
+        }
+        if (debuggedCandidateIds.size() > 5000) {
             debuggedCandidateIds.clear();
         }
     }
@@ -2424,7 +2429,7 @@ public final class RendTracker {
         consumedHologramTimes.put(entityId, now);
     }
 
-    private static void pruneCombatState(long now) {
+    private static void pruneCombatState(ClientLevel level, long now) {
         consumedHologramTimes.entrySet().removeIf(entry ->
                 now - entry.getValue() > CONSUMED_HOLOGRAM_DEDUP_WINDOW_MS);
         recentDamageHolograms.removeIf(candidate ->
@@ -2443,6 +2448,23 @@ public final class RendTracker {
                 now - entry.getValue() > DAMAGE_HOLOGRAM_HISTORY_MS);
         recentBoneThrowEpochs.entrySet().removeIf(entry ->
                 now - entry.getValue() > DAMAGE_HOLOGRAM_HISTORY_MS);
+        recordedKuudraBackboneThrowEpochs.entrySet().removeIf(entry ->
+                now - entry.getValue() > DAMAGE_HOLOGRAM_HISTORY_MS * 4L);
+        recentIceSprayHolders.entrySet().removeIf(entry -> now - entry.getValue() > 3_000L);
+        recentPullHolders.entrySet().removeIf(entry -> now - entry.getValue() > 3_000L);
+        recentPullCueActors.entrySet().removeIf(entry -> now - entry.getValue() > 3_000L);
+        if (previousHeldItemNames.size() > 64 || previousSwingState.size() > 64 || previousBoneUseState.size() > 64) {
+            Set<String> present = new HashSet<>();
+            for (Player player : level.players()) {
+                present.add(player.getName().getString());
+            }
+            previousHeldItemNames.keySet().retainAll(present);
+            previousSwingState.keySet().retainAll(present);
+            previousBoneUseState.keySet().retainAll(present);
+        }
+        if (consumedBoneDamageEntityIds.size() > 2048) consumedBoneDamageEntityIds.clear();
+        if (resolvedBackboneEntityIds.size() > 2048) resolvedBackboneEntityIds.clear();
+        if (resolvedBoneChainEntityIds.size() > 2048) resolvedBoneChainEntityIds.clear();
         boneSequences.removeIf(sequence -> {
             long eventTime = sequence.returnAtMs >= 0L ? sequence.returnAtMs : sequence.outgoingAtMs;
             long maxAge = sequence.returnAtMs >= 0L

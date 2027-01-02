@@ -16,6 +16,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -40,6 +41,9 @@ public final class LastBreathTracker {
 
     private static final long SHOT_ARROW_MATCH_WINDOW_MS = 450L;
     private static final long ARROW_HIT_MAX_LIFETIME_MS = 2500L;
+    private static final long CREDITED_ARROW_EXPIRE_MS = 10_000L;
+    private static final long LB_HOLD_EXPIRE_MS = 5_000L;
+    private static final long HIT_COOLDOWN_EXPIRE_MS = 2_000L;
     private static final long PER_PLAYER_HIT_COOLDOWN_MS = 200L;
     private static final double TARGET_HIT_EXPAND = 1.5;
 
@@ -48,12 +52,12 @@ public final class LastBreathTracker {
     private static final Map<String, Long> LAST_HIT_CREDIT_MS = new HashMap<>();
     private static final List<PendingShot> PENDING_SHOTS = new ArrayList<>();
     private static final Map<Integer, TrackedArrow> TRACKED_ARROWS = new HashMap<>();
-    private static final Set<Integer> CREDITED_ARROW_IDS = new HashSet<>();
+    private static final Map<Integer, Long> CREDITED_ARROW_TIMES = new HashMap<>();
     private static final Map<String, Integer> HITS_BY_PLAYER = new LinkedHashMap<>();
     private static int totalHits = 0;
     private static int lastTargetId = -1;
     private static int lastTargetArrowCount = 0;
-    private static ClientLevel lastLevel = null;
+    private static WeakReference<ClientLevel> lastLevel = new WeakReference<>(null);
 
     private LastBreathTracker() {}
 
@@ -67,7 +71,7 @@ public final class LastBreathTracker {
         LAST_HIT_CREDIT_MS.clear();
         PENDING_SHOTS.clear();
         TRACKED_ARROWS.clear();
-        CREDITED_ARROW_IDS.clear();
+        CREDITED_ARROW_TIMES.clear();
         HITS_BY_PLAYER.clear();
         totalHits = 0;
         lastTargetId = -1;
@@ -76,14 +80,14 @@ public final class LastBreathTracker {
 
     public static void tick(Minecraft client) {
         if (!SudConfig.lastBreathTrackerEnabled || client == null || client.level == null || client.player == null) {
-            if (client == null || client.level == null) {
-                lastLevel = null;
+            if (lastLevel.get() != null || !WAS_DRAWING_LB.isEmpty() || !TRACKED_ARROWS.isEmpty()) {
+                lastLevel = new WeakReference<>(null);
                 reset();
             }
             return;
         }
-        if (client.level != lastLevel) {
-            lastLevel = client.level;
+        if (client.level != lastLevel.get()) {
+            lastLevel = new WeakReference<>(client.level);
             reset();
         }
 
@@ -91,14 +95,28 @@ public final class LastBreathTracker {
         if (!SudConfig.devDummyMode && (phase == KuudraPhaseTracker.Phase.IDLE || phase == KuudraPhaseTracker.Phase.END)) {
             WAS_DRAWING_LB.clear();
             LAST_LB_HOLD_MS.clear();
+            LAST_HIT_CREDIT_MS.clear();
             PENDING_SHOTS.clear();
             TRACKED_ARROWS.clear();
+            CREDITED_ARROW_TIMES.clear();
             return;
         }
 
         ClientLevel level = client.level;
         long now = System.currentTimeMillis();
         LivingEntity target = findTarget(level, client.player);
+
+        // Prune expired tracking entries so long sessions never accumulate stale keys.
+        LAST_LB_HOLD_MS.entrySet().removeIf(e -> now - e.getValue() > LB_HOLD_EXPIRE_MS);
+        LAST_HIT_CREDIT_MS.entrySet().removeIf(e -> now - e.getValue() > HIT_COOLDOWN_EXPIRE_MS);
+        CREDITED_ARROW_TIMES.entrySet().removeIf(e -> now - e.getValue() > CREDITED_ARROW_EXPIRE_MS);
+        if (WAS_DRAWING_LB.size() > 64) {
+            Set<String> present = new HashSet<>();
+            for (Player player : level.players()) {
+                present.add(player.getName().getString());
+            }
+            WAS_DRAWING_LB.keySet().retainAll(present);
+        }
 
         // 1) Detect Last Breath bow releases by all players (self + party members).
         for (Player player : level.players()) {
@@ -125,7 +143,7 @@ public final class LastBreathTracker {
         for (Entity entity : level.entitiesForRendering()) {
             if (!(entity instanceof AbstractArrow arrow)) continue;
             int id = arrow.getId();
-            if (CREDITED_ARROW_IDS.contains(id) || TRACKED_ARROWS.containsKey(id)) continue;
+            if (CREDITED_ARROW_TIMES.containsKey(id) || TRACKED_ARROWS.containsKey(id)) continue;
 
             String ownerName = resolveArrowOwner(level, arrow, now);
             if (ownerName != null) {
@@ -326,7 +344,7 @@ public final class LastBreathTracker {
 
     private static void creditHit(String playerName, int arrowEntityId, long now) {
         if (playerName == null || playerName.isBlank()) return;
-        if (arrowEntityId >= 0 && !CREDITED_ARROW_IDS.add(arrowEntityId)) return;
+        if (arrowEntityId >= 0 && CREDITED_ARROW_TIMES.putIfAbsent(arrowEntityId, now) != null) return;
         Long prev = LAST_HIT_CREDIT_MS.get(playerName);
         if (prev != null && now - prev < PER_PLAYER_HIT_COOLDOWN_MS) return;
         LAST_HIT_CREDIT_MS.put(playerName, now);

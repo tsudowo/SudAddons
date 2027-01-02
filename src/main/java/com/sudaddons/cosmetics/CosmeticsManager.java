@@ -55,6 +55,7 @@ public final class CosmeticsManager {
             new AtomicReference<>(Map.of());
     private static final AtomicReference<Pattern> COSMETIC_NAME_PATTERN =
             new AtomicReference<>(null);
+    private static final Map<String, Pattern> SINGLE_NAME_PATTERNS = new ConcurrentHashMap<>();
     private static final Set<UUID> LOOKUP_REQUESTED = ConcurrentHashMap.newKeySet();
     private static final Object NAME_INDEX_LOCK = new Object();
     private static final AtomicBoolean REFRESH_IN_PROGRESS = new AtomicBoolean();
@@ -168,13 +169,31 @@ public final class CosmeticsManager {
         Cosmetic cosmetic = get(uuid);
         if (cosmetic != null && username != null && !username.isBlank()) {
             String trimmed = username.trim();
-            Pattern singlePattern = Pattern.compile(
-                    "(?<![A-Za-z0-9_])" + Pattern.quote(trimmed) + "(?![A-Za-z0-9_])",
-                    Pattern.CASE_INSENSITIVE
-            );
-            component = replaceMatches(component, singlePattern, matched -> cosmetic, nowMillis);
+            if (containsIgnoreCase(component.getString(), trimmed)) {
+                String key = trimmed.toLowerCase(Locale.ROOT);
+                if (SINGLE_NAME_PATTERNS.size() > 256) {
+                    SINGLE_NAME_PATTERNS.clear();
+                }
+                Pattern singlePattern = SINGLE_NAME_PATTERNS.computeIfAbsent(key, k -> Pattern.compile(
+                        "(?<![A-Za-z0-9_])" + Pattern.quote(trimmed) + "(?![A-Za-z0-9_])",
+                        Pattern.CASE_INSENSITIVE
+                ));
+                component = replaceMatches(component, singlePattern, matched -> cosmetic, nowMillis);
+            }
         }
         return applyNameCosmetics(component, nowMillis);
+    }
+
+    private static boolean containsIgnoreCase(String haystack, String needle) {
+        int needleLen = needle.length();
+        if (needleLen == 0) return false;
+        int limit = haystack.length() - needleLen;
+        for (int i = 0; i <= limit; i++) {
+            if (haystack.regionMatches(true, i, needle, 0, needleLen)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Component replaceMatches(
@@ -183,46 +202,59 @@ public final class CosmeticsManager {
             java.util.function.Function<String, Cosmetic> cosmeticLookup,
             long nowMillis
     ) {
-        MutableComponent result = Component.empty();
+        MutableComponent[] result = {null};
+        List<Component> pendingBeforeMatch = new ArrayList<>();
         boolean[] replaced = {false};
         component.visit((style, text) -> {
             if (text == null || text.isEmpty()) return Optional.empty();
             Matcher matcher = pattern.matcher(text);
             int lastEnd = 0;
-            LegacyFormat format = new LegacyFormat();
+            LegacyFormat format = null;
             boolean spanReplaced = false;
             while (matcher.find()) {
                 String matched = matcher.group();
                 Cosmetic cosmetic = cosmeticLookup.apply(matched);
                 if (cosmetic == null) continue;
+                if (result[0] == null) {
+                    result[0] = Component.empty();
+                    for (Component prev : pendingBeforeMatch) {
+                        result[0].append(prev);
+                    }
+                    pendingBeforeMatch.clear();
+                }
+                if (format == null) format = new LegacyFormat();
                 String before = text.substring(lastEnd, matcher.start());
                 if (!before.isEmpty()) {
-                    result.append(Component.literal(format.restorePrefix(spanReplaced) + before).withStyle(style));
+                    result[0].append(Component.literal(format.restorePrefix(spanReplaced) + before).withStyle(style));
                 }
                 format.scan(before);
                 String displayText = cosmetic.nameOverride() == null
                         ? matched
                         : stripLegacyCodes(cosmetic.nameOverride());
                 Style nameStyle = format.applyToStyle(style);
-                result.append(buildName(displayText, cosmetic, nowMillis, nameStyle));
+                result[0].append(buildName(displayText, cosmetic, nowMillis, nameStyle));
                 format.scan(matched);
                 lastEnd = matcher.end();
                 spanReplaced = true;
                 replaced[0] = true;
             }
             if (!spanReplaced) {
-                result.append(Component.literal(text).withStyle(style));
+                Component unchanged = Component.literal(text).withStyle(style);
+                if (result[0] != null) result[0].append(unchanged);
+                else pendingBeforeMatch.add(unchanged);
             } else if (lastEnd < text.length()) {
                 String tail = text.substring(lastEnd);
-                result.append(Component.literal(format.restorePrefix(true) + tail).withStyle(style));
+                result[0].append(Component.literal(format.restorePrefix(true) + tail).withStyle(style));
             }
             return Optional.empty();
         }, Style.EMPTY);
-        return replaced[0] ? result : component;
+        return replaced[0] ? result[0] : component;
     }
 
     private static void onCosmeticsUpdated(Map<UUID, Cosmetic> parsed) {
         COSMETICS.set(parsed);
+        LOOKUP_REQUESTED.retainAll(parsed.keySet());
+        SINGLE_NAME_PATTERNS.clear();
         synchronized (NAME_INDEX_LOCK) {
             Map<String, UUID> filtered = new HashMap<>();
             for (Map.Entry<String, UUID> entry : NAME_TO_UUID.get().entrySet()) {

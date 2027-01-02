@@ -6,6 +6,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.cubemob.AbstractCubeMob;
 
+import java.lang.ref.WeakReference;
 import java.util.Locale;
 
 /**
@@ -46,7 +47,7 @@ public final class KuudraPhaseTracker {
     private static int arrivalDebounceTicks = 0;
     private static int exitDebounceTicks = 0;
     private static boolean manualOverride = false;
-    private static ClientLevel lastLevel = null;
+    private static WeakReference<ClientLevel> lastLevel = new WeakReference<>(null);
 
     private KuudraPhaseTracker() {}
 
@@ -95,14 +96,14 @@ public final class KuudraPhaseTracker {
 
     public static void tick(Minecraft client) {
         if (client == null || client.level == null) {
-            if (lastLevel != null || phase != Phase.IDLE || trackerState != TrackerState.IDLE) {
-                lastLevel = null;
+            if (lastLevel.get() != null || phase != Phase.IDLE || trackerState != TrackerState.IDLE) {
+                lastLevel = new WeakReference<>(null);
                 reset();
             }
             return;
         }
-        if (client.level != lastLevel) {
-            lastLevel = client.level;
+        if (client.level != lastLevel.get()) {
+            lastLevel = new WeakReference<>(client.level);
             if (!manualOverride) {
                 phase = Phase.IDLE;
                 trackerState = TrackerState.IDLE;
